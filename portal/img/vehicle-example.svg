@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 280" role="img" aria-label="Example vehicle silhouette. Not a real truck.">
+<rect width="640" height="280" fill="#F7F6F2"/>
+<text x="32" y="42" font-family="Arial, Helvetica, sans-serif" font-size="18" letter-spacing="2" fill="#8A6D0B">EXAMPLE VEHICLE</text>
+<path d="M40 190 h70 l30-55 h150 l40 55 h210 v40 h-30 a28 28 0 0 1-56 0 h-180 a28 28 0 0 1-56 0 H70 v-40 z" fill="#111"/>
+<circle cx="150" cy="210" r="24" fill="#F7F6F2" stroke="#F5C518" stroke-width="6"/>
+<circle cx="470" cy="210" r="24" fill="#F7F6F2" stroke="#F5C518" stroke-width="6"/>
+<text x="32" y="260" font-family="Arial, Helvetica, sans-serif" font-size="16" fill="#4a4d54">Placeholder only. Not a real vehicle.</text>
+</svg>

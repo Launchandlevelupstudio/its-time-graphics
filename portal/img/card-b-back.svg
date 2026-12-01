@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 600" role="img" aria-label="Example card back, version B. Not real artwork.">
+<rect width="1050" height="600" fill="#16181c"/>
+<rect x="40" y="40" width="970" height="520" fill="none" stroke="#F5C518" stroke-width="6"/>
+<text x="90" y="110" font-family="Arial, Helvetica, sans-serif" font-size="28" letter-spacing="3" fill="#F5C518">EXAMPLE BACK · VERSION B</text>
+<text x="90" y="180" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#F5C518">Name line</text><rect x="280" y="158" width="680" height="28" fill="none" stroke="#f2f1ec" stroke-width="2" opacity="0.35"/><text x="90" y="260" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#F5C518">Title line</text><rect x="280" y="238" width="680" height="28" fill="none" stroke="#f2f1ec" stroke-width="2" opacity="0.35"/><text x="90" y="340" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#F5C518">Phone line</text><rect x="280" y="318" width="680" height="28" fill="none" stroke="#f2f1ec" stroke-width="2" opacity="0.35"/><text x="90" y="420" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#F5C518">Email line</text><rect x="280" y="398" width="680" height="28" fill="none" stroke="#f2f1ec" stroke-width="2" opacity="0.35"/>
+<text x="90" y="520" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#f2f1ec">Not real artwork</text>
+</svg>
