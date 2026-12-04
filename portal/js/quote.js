@@ -8,12 +8,17 @@ import {
 import {
   ARTWORK, EDGES, FINISHES, GARMENTS, MATERIAL_SOURCE, NUMBER_HEIGHTS, NUMBER_MATERIALS,
   SHAPES, SIDES, STRIPE_ARTWORK, STRIPE_GRADE, STRIPE_PROCESS, WEEDING,
-  addonNames, buildLine, catalogFrom, estimateHtml, money, publicEstimate,
+  addonNames, buildLine, catalogFrom, estimateHtml, money, publicEstimate, selectionFrom,
 } from './quote-calc.js';
 
 const KEY = 'itg-portal-quote-v1';
 
-let state = loadState();
+function blankState() {
+  return { view: 'step', step: 1, draft: blankDraft(), lines: [], owner: '' };
+}
+
+let state = blankState();
+let activeOwner = '';
 let book = null;
 let requests = [];
 let focusNext = true;
@@ -59,25 +64,87 @@ function blankDraft() {
   };
 }
 
-function loadState() {
+function ownerKey(session) {
+  if (!session || session.role !== 'customer' || !session.id) return '';
+  return `${KEY}:${session.id}:${session.organization_id || ''}`;
+}
+
+function readStored(key) {
   try {
-    const raw = sessionStorage.getItem(KEY);
-    if (raw) {
-      const data = JSON.parse(raw);
-      if (data && data.draft && Array.isArray(data.lines)) return data;
-    }
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !data.draft || !Array.isArray(data.lines)) return null;
+    return data;
   } catch (error) {
-    /* start fresh */
+    return null;
   }
-  return { view: 'step', step: 1, draft: blankDraft(), lines: [] };
+}
+
+function dropLegacyDraft() {
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch (error) {
+    /* storage can be blocked */
+  }
+}
+
+function restoreLines(lines) {
+  if (!book) return [];
+  return (lines || []).map((line) => {
+    const selection = selectionFrom(line && line.selection);
+    if (!selection) return null;
+    const built = buildLine(selection, book);
+    if (built.error || !built.line) return null;
+    built.line.selection = selection;
+    return built.line;
+  }).filter(Boolean);
+}
+
+function remember(session) {
+  dropLegacyDraft();
+  const key = ownerKey(session);
+  if (!key) {
+    state = blankState();
+    activeOwner = '';
+    return;
+  }
+  if (key === activeOwner) return;
+  activeOwner = key;
+  const stored = readStored(key);
+  if (!stored || stored.owner !== key) {
+    try { sessionStorage.removeItem(key); } catch (error) { /* ignore */ }
+    state = blankState();
+    state.owner = key;
+    return;
+  }
+  state = stored;
+  state.owner = key;
+  state.lines = restoreLines(state.lines);
+  if (!state.lines.length && state.view === 'summary') {
+    state.view = 'step';
+    state.step = 1;
+  }
 }
 
 function saveState() {
+  if (!state.owner || state.owner !== activeOwner) return;
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(state));
+    sessionStorage.setItem(state.owner, JSON.stringify(state));
   } catch (error) {
     /* private mode can block storage; the estimate still works in memory */
   }
+}
+
+function clearDraft() {
+  try {
+    if (state.owner) sessionStorage.removeItem(state.owner);
+    sessionStorage.removeItem(KEY);
+  } catch (error) {
+    /* ignore */
+  }
+  state = blankState();
+  activeOwner = '';
 }
 
 function setTitle(text) {
@@ -126,6 +193,7 @@ function selectInput(id, options, current) {
 }
 
 async function boot() {
+  dropLegacyDraft();
   const main = document.getElementById('main');
   main.addEventListener('click', onClick);
   main.addEventListener('submit', onSubmit);
@@ -145,6 +213,7 @@ async function boot() {
 }
 
 async function onSignOut() {
+  clearDraft();
   await store.signOut();
   focusNext = true;
   await render();
@@ -154,8 +223,7 @@ async function onReset() {
   if (store.getMode() !== 'demo') return;
   if (!confirm('Reset example data on this browser? Requests you added in demo mode will be removed.')) return;
   await store.resetDemo();
-  sessionStorage.removeItem(KEY);
-  state = loadState();
+  clearDraft();
   location.reload();
 }
 
@@ -185,6 +253,7 @@ async function draw(session) {
   if (!session || session.pending || session.role === 'none') return signInView(session);
   if (session.role !== 'customer') return staffGate();
   book = await store.listCustomerPrices();
+  remember(session);
   requests = await store.listRequests();
   if (state.view === 'summary') return summaryView();
   return stepView();
@@ -537,8 +606,7 @@ async function onSubmit(event) {
         quote,
         request_id: requestId,
       });
-      sessionStorage.removeItem(KEY);
-      state = loadState();
+      clearDraft();
       location.href = `../#/request/${saved.id}?new=1`;
     } catch (error) {
       showAlert(form, error.message);
@@ -596,6 +664,7 @@ async function onClick(event) {
   if (action === 'add-line') {
     const built = buildLine(state.draft, book);
     if (built.error) return;
+    built.line.selection = selectionFrom(state.draft);
     state.lines.push(built.line);
     state.draft = blankDraft();
     if (button.dataset.next === 'summary') {

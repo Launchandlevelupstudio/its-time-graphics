@@ -132,6 +132,20 @@ function sanitizeQuote(quote) {
   return {
     example: !!src.example,
     disclaimer: text(src.disclaimer, 400) || 'Estimate only. Subject to review by It’s Time Graphics.',
+    selections: (Array.isArray(src.selections) ? src.selections : []).slice(0, 30).map((row) => {
+      const selection = {};
+      [
+        'service', 'description', 'numbers', 'vehicleCount', 'heightBand', 'numberMaterial',
+        'locations', 'quantity', 'width', 'height', 'units', 'process', 'grade', 'source',
+        'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'printLocations',
+        'sides', 'finish', 'shape', 'edge', 'holeCount', 'stakeType', 'stakeQty',
+        'accessory1', 'accessoryQty1', 'accessory2', 'accessoryQty2', 'accessory3', 'accessoryQty3',
+        'installHours',
+      ].forEach((key) => {
+        if (row && row[key] != null) selection[key] = text(row[key], 500);
+      });
+      return selection.service ? selection : null;
+    }).filter(Boolean),
     lines: src.lines.map((line) => ({
       name: text(line.name, 160),
       group: text(line.group, 160),
@@ -747,12 +761,15 @@ function createDemoBackend(storage) {
     async importPriceList(text) {
       requireAdmin();
       const parsed = parsePricePaste(text);
+      if (!parsed.items.length) throw new Error('The price list needs at least one service.');
       const data = load();
-      data.price_items = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
-      if (!data.pricing_settings) data.pricing_settings = { id: 1, labor_rate: 0, labor_rules: {}, material_margin: null, example: true };
-      if (parsed.labor_rate != null) data.pricing_settings.labor_rate = parsed.labor_rate;
-      if (parsed.labor_rules) data.pricing_settings.labor_rules = normalizeRules(parsed.labor_rules);
-      if (Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) data.pricing_settings.material_margin = parsed.material_margin;
+      const nextItems = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
+      const nextSettings = { ...(data.pricing_settings || { id: 1, labor_rate: 0, labor_rules: {}, material_margin: null, example: true }) };
+      if (parsed.labor_rate != null) nextSettings.labor_rate = parsed.labor_rate;
+      if (parsed.labor_rules) nextSettings.labor_rules = normalizeRules(parsed.labor_rules);
+      if (Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) nextSettings.material_margin = parsed.material_margin;
+      data.price_items = nextItems;
+      data.pricing_settings = nextSettings;
       save(data);
       return { count: data.price_items.length };
     },
@@ -1631,22 +1648,18 @@ async function createLiveBackend() {
 
     async importPriceList(text) {
       const parsed = parsePricePaste(text);
-      const rows = parsed.items.map((item, index) => priceRecord({ ...item, id: newId(), sort_order: item.sort_order || index + 1 }));
-      const { error: clearError } = await supabase.from('price_items').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      if (clearError) throw fail(clearError);
-      if (rows.length) {
-        const { error } = await supabase.from('price_items').insert(rows);
-        if (error) throw fail(error);
-      }
-      if (parsed.labor_rate != null || parsed.labor_rules || Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) {
-        const current = await this.getPricingSettings();
-        await this.savePricingSettings({
-          labor_rate: parsed.labor_rate != null ? parsed.labor_rate : current.labor_rate,
-          labor_rules: parsed.labor_rules ? parsed.labor_rules : current.labor_rules,
-          material_margin: Object.prototype.hasOwnProperty.call(parsed, 'material_margin') ? parsed.material_margin : current.material_margin,
-        });
-      }
-      return { count: rows.length };
+      if (!parsed.items.length) throw new Error('The price list needs at least one service.');
+      const rows = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
+      const settings = {};
+      if (parsed.labor_rate != null) settings.labor_rate = parsed.labor_rate;
+      if (parsed.labor_rules) settings.labor_rules = normalizeRules(parsed.labor_rules);
+      if (Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) settings.material_margin = parsed.material_margin;
+      const { data, error } = await supabase.rpc('replace_price_list', {
+        items: rows,
+        settings: Object.keys(settings).length ? settings : null,
+      });
+      if (error) throw fail(error);
+      return { count: Number(data) || rows.length };
     },
 
     async submitEstimate(input) {

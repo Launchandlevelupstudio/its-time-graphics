@@ -130,7 +130,7 @@ Business cards: choose an approved version, fill in the fields, choose a quantit
 
 Fleet graphics: pick a vehicle, pick the kind of work, enter the unit or asset number and the details, add photos if they have them, review, and send.
 
-Get an estimate: from the customer home page, open Get an estimate. They pick a service, the details, then the size and quantity. The line price is materials and production. Estimated labor (design, extra weeding, application, pressing, installation) is a separate section at the end. They can send it as a new request or attach it to one they already sent. You see that estimate on the request. They cannot pick retail or wholesale. You set that on the organization.
+Get an estimate: from the customer home page, open Get an estimate. They pick a service, the details, then the size and quantity. The line price is materials and production. Estimated labor (design, extra weeding, application, pressing, installation) is a separate section at the end. They can send it as a new request or attach it to one they already sent. The request stores those choices. On the staff request, the totals are calculated again from the current price list. If they differ from what the customer submitted, both are shown. They cannot pick retail or wholesale. You set that on the organization. A draft stays with that sign-in and is removed when they sign out.
 
 ## Price list
 
@@ -141,7 +141,7 @@ Staff, then Price list.
 - Add or edit services, units, both prices, and a customer note. Supplier cost is optional and stays on this screen.
 - The material margin field is optional and for your notes. Customer estimates do not use it, and customers cannot read it.
 
-Demo mode shows example prices and an example labor rate, labeled Example prices. Replace them by pasting your list. The paste replaces the services. A JSON paste can also replace the labor rate and hour rules when those keys are present.
+Demo mode shows example prices and an example labor rate, labeled Example prices. Replace them by pasting your list. The paste replaces the services and, when the JSON includes them, the labor rate and hour rules, in one save. If that save fails, the old list stays.
 
 CSV, with a header row:
 

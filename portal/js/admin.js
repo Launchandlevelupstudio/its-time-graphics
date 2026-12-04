@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import { CARD_FIELDS, ID, WORK_TYPES } from './demo-data.js';
 import { deletePriceItem, handlePriceForm, pricesView } from './admin-prices.js';
-import { estimateHtml } from './quote-calc.js';
+import { bookFromRows, checkedEstimateHtml, estimateHtml } from './quote-calc.js';
 import {
   alertBox, badgeHtml, bindZoom, esc, filesHtml, formatDate, formatWhen, imgTag,
   isImageRef, openZoom, parseHash, showAlert, statusMeta, summaryHtml, timelineHtml, typeLabel, focusHeading,
@@ -306,10 +306,29 @@ async function requestView(id) {
         </form>
         <aside class="panel quote-panel">
           <h2>Customer estimate</h2>
-          ${bundle.quote ? estimateHtml(bundle.quote) : '<p>No estimate yet. When the customer sends one from Get an estimate, it shows here for review.</p>'}
+          ${bundle.quote ? await staffQuoteHtml(bundle) : '<p>No estimate yet. When the customer sends one from Get an estimate, it shows here for review.</p>'}
         </aside>
       </div>
     </div>`, true);
+}
+
+async function staffQuoteHtml(bundle) {
+  try {
+    const [items, settings, orgs] = await Promise.all([
+      store.listPriceItems(),
+      store.getPricingSettings(),
+      store.listOrganizations(),
+    ]);
+    const org = orgs.find((row) => row.id === bundle.organization_id);
+    const tier = org && org.price_tier === 'wholesale' ? 'wholesale' : 'retail';
+    const book = bookFromRows(items, {
+      ...settings,
+      example: store.getMode() === 'demo' || settings.example,
+    }, tier);
+    return checkedEstimateHtml(bundle.quote, book);
+  } catch (error) {
+    return `<div class="form-alert" role="alert">${esc(error.message)}</div>${estimateHtml(bundle.quote)}`;
+  }
 }
 
 function proofFigure(proof) {

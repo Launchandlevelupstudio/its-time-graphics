@@ -724,10 +724,144 @@ begin
 end;
 $$;
 
+-- Replaces the whole price list, and any included labor settings, in one transaction.
+-- A failed insert rolls back the delete, so the old list stays.
+create or replace function public.replace_price_list(items jsonb, settings jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  inserted integer := 0;
+  rate numeric;
+  rules jsonb;
+  margin numeric;
+  has_rate boolean := false;
+  has_rules boolean := false;
+  has_margin boolean := false;
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Not allowed';
+  end if;
+  if items is null or jsonb_typeof(items) <> 'array' or jsonb_array_length(items) = 0 then
+    raise exception 'The price list needs at least one service';
+  end if;
+
+  drop table if exists pg_temp.new_price_items;
+  create temporary table pg_temp.new_price_items (
+    group_name text,
+    name text,
+    variant text,
+    unit text,
+    retail_price numeric,
+    wholesale_price numeric,
+    supplier_cost numeric,
+    note text,
+    labor_profile text,
+    sort_order integer,
+    active boolean
+  ) on commit drop;
+
+  insert into pg_temp.new_price_items (
+    group_name, name, variant, unit, retail_price, wholesale_price,
+    supplier_cost, note, labor_profile, sort_order, active
+  )
+  select
+    left(btrim(x.group_name), 160),
+    left(btrim(x.name), 160),
+    left(coalesce(btrim(x.variant), ''), 160),
+    lower(btrim(coalesce(x.unit, ''))),
+    x.retail_price,
+    x.wholesale_price,
+    x.supplier_cost,
+    left(coalesce(x.note, ''), 500),
+    left(coalesce(nullif(btrim(x.labor_profile), ''), 'item'), 40),
+    coalesce(x.sort_order, 0),
+    coalesce(x.active, true)
+  from jsonb_to_recordset(items) as x(
+    group_name text,
+    name text,
+    variant text,
+    unit text,
+    retail_price numeric,
+    wholesale_price numeric,
+    supplier_cost numeric,
+    note text,
+    labor_profile text,
+    sort_order integer,
+    active boolean
+  );
+
+  if exists (
+    select 1 from pg_temp.new_price_items
+    where group_name is null or group_name = ''
+      or name is null or name = ''
+      or unit not in ('sqft', 'item', 'vehicle', 'flat', 'hour')
+      or retail_price is null or retail_price < 0
+      or wholesale_price is null or wholesale_price < 0
+      or (supplier_cost is not null and supplier_cost < 0)
+  ) then
+    raise exception 'Check each service for a name, unit, and prices';
+  end if;
+
+  delete from public.price_items;
+  insert into public.price_items (
+    group_name, name, variant, unit, retail_price, wholesale_price,
+    supplier_cost, note, labor_profile, sort_order, active
+  )
+  select
+    group_name, name, variant, unit, retail_price, wholesale_price,
+    supplier_cost, note, labor_profile, sort_order, active
+  from pg_temp.new_price_items;
+  get diagnostics inserted = row_count;
+
+  if settings is not null and jsonb_typeof(settings) = 'object' then
+    has_rate := settings ? 'labor_rate';
+    has_rules := settings ? 'labor_rules';
+    has_margin := settings ? 'material_margin';
+    if has_rate then
+      rate := (settings->>'labor_rate')::numeric;
+      if rate is null or rate < 0 then
+        raise exception 'Enter a labor rate';
+      end if;
+    end if;
+    if has_rules then
+      if jsonb_typeof(settings->'labor_rules') <> 'object' then
+        raise exception 'Hour rules need to be an object';
+      end if;
+      rules := settings->'labor_rules';
+    end if;
+    if has_margin and jsonb_typeof(settings->'material_margin') <> 'null' then
+      margin := (settings->>'material_margin')::numeric;
+      if margin is null or margin < 0 then
+        raise exception 'The margin field has to be a number, or empty';
+      end if;
+    end if;
+    insert into public.pricing_settings as saved (id, labor_rate, labor_rules, material_margin)
+    values (
+      1,
+      coalesce(rate, 0),
+      coalesce(rules, '{}'::jsonb),
+      case when has_margin then margin else null end
+    )
+    on conflict (id) do update set
+      labor_rate = case when has_rate then excluded.labor_rate else saved.labor_rate end,
+      labor_rules = case when has_rules then excluded.labor_rules else saved.labor_rules end,
+      material_margin = case when has_margin then excluded.material_margin else saved.material_margin end,
+      updated_at = now();
+  end if;
+
+  return inserted;
+end;
+$$;
+
 revoke all on function public.my_price_book() from public, anon;
 revoke all on function public.attach_estimate(uuid, jsonb) from public, anon;
+revoke all on function public.replace_price_list(jsonb, jsonb) from public, anon;
 grant execute on function public.my_price_book() to authenticated;
 grant execute on function public.attach_estimate(uuid, jsonb) to authenticated;
+grant execute on function public.replace_price_list(jsonb, jsonb) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- EXAMPLE DATA

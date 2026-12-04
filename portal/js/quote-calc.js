@@ -482,11 +482,64 @@ export function summarize(lines, laborRate) {
   };
 }
 
+const SELECTION_KEYS = [
+  'service', 'description', 'numbers', 'vehicleCount', 'heightBand', 'numberMaterial',
+  'locations', 'quantity', 'width', 'height', 'units', 'process', 'grade', 'source',
+  'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'printLocations',
+  'sides', 'finish', 'shape', 'edge', 'holeCount', 'stakeType', 'stakeQty',
+  'accessory1', 'accessoryQty1', 'accessory2', 'accessoryQty2', 'accessory3', 'accessoryQty3',
+  'installHours',
+];
+
+export function selectionFrom(raw) {
+  const src = raw && typeof raw === 'object' ? raw : null;
+  if (!src) return null;
+  const out = {};
+  SELECTION_KEYS.forEach((key) => {
+    if (src[key] == null) return;
+    out[key] = String(src[key]).trim().slice(0, 500);
+  });
+  return out.service ? out : null;
+}
+
+export function bookFromRows(rows, settings, tier) {
+  const wholesale = tier === 'wholesale';
+  const source = settings || {};
+  return {
+    example: !!source.example,
+    labor_rate: Number(source.labor_rate) || 0,
+    labor_rules: normalizeRules(source.labor_rules),
+    items: (rows || []).filter((row) => row && row.active !== false).map((row) => {
+      const ownPrice = row.retail_price == null && row.wholesale_price == null;
+      const unitPrice = ownPrice
+        ? row.unit_price
+        : (wholesale ? row.wholesale_price : row.retail_price);
+      return {
+        id: row.id,
+        group_name: row.group_name,
+        name: row.name,
+        variant: row.variant || '',
+        unit: row.unit,
+        unit_price: unitPrice,
+        note: row.note || '',
+        labor_profile: row.labor_profile,
+        sort_order: row.sort_order || 0,
+      };
+    }),
+  };
+}
+
 export function publicEstimate(lines, book) {
   const summary = summarize(lines, book && book.labor_rate);
+  const selections = [];
+  (lines || []).forEach((line) => {
+    const selection = selectionFrom(line && line.selection);
+    if (selection) selections.push(selection);
+  });
   return {
     example: !!(book && book.example),
     disclaimer: 'Estimate only. Subject to review by It’s Time Graphics. This is not an invoice.',
+    selections,
     lines: (lines || []).map((line) => ({
       name: line.name,
       group: line.group,
@@ -501,6 +554,40 @@ export function publicEstimate(lines, book) {
     total: summary.total,
     labor_rate: summary.labor_rate,
   };
+}
+
+export function checkedEstimateHtml(quote, book) {
+  const selections = Array.isArray(quote && quote.selections) ? quote.selections.map(selectionFrom).filter(Boolean) : [];
+  if (!quote || !Array.isArray(quote.lines) || !quote.lines.length) return '';
+  if (!selections.length) {
+    return `<div class="form-alert" role="status" id="quote-check">This estimate didn’t include the job choices, so the amounts were not checked against the price list.</div>${estimateHtml(quote)}`;
+  }
+  const lines = [];
+  const problems = [];
+  selections.forEach((selection, index) => {
+    const built = buildLine(selection, book);
+    if (built.error || !built.line) {
+      problems.push(`Line ${index + 1} couldn’t be priced from the current list. ${built.error || ''}`.trim());
+      return;
+    }
+    lines.push(built.line);
+  });
+  const current = lines.length ? publicEstimate(lines, book) : null;
+  const submitted = {
+    material: roundMoney(quote.material_total),
+    labor: roundMoney(quote.labor_total),
+    total: roundMoney(quote.total),
+  };
+  const same = current
+    && !problems.length
+    && current.material_total === submitted.material
+    && current.labor_total === submitted.labor
+    && current.total === submitted.total;
+  if (same) {
+    return `<p class="help" id="quote-check">Checked against the current price list. It matches what the customer submitted.</p>${estimateHtml(current)}`;
+  }
+  const banner = `<div class="form-alert" role="status" id="quote-check"><p><strong>Checked against the current price list.</strong> The figures below were recalculated from the saved choices. They don’t match the submitted totals (materials ${esc(money(submitted.material))}, labor ${esc(money(submitted.labor))}, total ${esc(money(submitted.total))}).</p>${problems.map((problem) => `<p>${esc(problem)}</p>`).join('')}</div>`;
+  return banner + (current ? estimateHtml(current) : estimateHtml(quote));
 }
 
 function esc(value) {
