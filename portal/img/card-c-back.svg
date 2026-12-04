@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 600" role="img" aria-label="Example card back, version C. Not real artwork.">
+<rect width="1050" height="600" fill="#fff"/>
+<rect x="28" y="28" width="994" height="544" fill="none" stroke="#111" stroke-width="8"/>
+<text x="525" y="110" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="26" letter-spacing="3" fill="#8A6D0B">EXAMPLE BACK · VERSION C</text>
+<rect x="80" y="160" width="420" height="300" fill="#F7F6F2" stroke="#dcdad2"/>
+<rect x="550" y="160" width="420" height="300" fill="#F7F6F2" stroke="#dcdad2"/>
+<text x="290" y="320" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="28" fill="#4a4d54">Details</text>
+<text x="760" y="320" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="28" fill="#4a4d54">Details</text>
+<text x="525" y="520" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="22" fill="#8A6D0B">Not real artwork</text>
+</svg>

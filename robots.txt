@@ -1,3 +1,6 @@
 User-agent: *
 Allow: /
+# The customer portal is private. Each portal page also sends noindex.
+Disallow: /portal/
+Disallow: /its-time-graphics/portal/
 Sitemap: https://www.itstimegraphics.com/sitemap.xml

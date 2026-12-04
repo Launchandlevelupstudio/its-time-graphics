@@ -145,3 +145,7 @@ footer .soc{display:grid;grid-template-columns:auto auto;justify-content:start;w
 .lb-nav[disabled]{opacity:.35;cursor:default}
 .lb-count{font-size:.88rem;color:#b4b6bb}
 @media(max-width:700px){.lb{width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0}.lb-in{padding:56px 12px calc(12px + env(safe-area-inset-bottom,0px))}.lb-stage{align-items:flex-end}.dept-grid{gap:28px}}
+
+/* Discreet customer-portal entry. Not part of the main menu. */
+.legal .portal-login{margin-left:.7em}
+.legal .portal-login a{text-decoration:underline;text-underline-offset:.18em}
