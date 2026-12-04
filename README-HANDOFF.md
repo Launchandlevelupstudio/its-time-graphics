@@ -104,3 +104,7 @@ Near-duplicates left out of both galleries, on purpose: `p2-police-badge-closeup
 - **Copy.** Warranty, materials, turnaround, references, and upfitter terms no longer use bracket placeholders. The law-enforcement page no longer names ASTM D4956, NFPA 1901, 49 CFR 571.108, or 3M Diamond Grade / Scotchlite.
 - **404.** Paths are relative to a `<base>` chosen at runtime (`/its-time-graphics/` on the project site, `/` on the apex domain).
 - **Images.** Gallery and card thumbnails use `*-800w.webp` via `srcset`. The lightbox still requests the full file. `p9-police-sedan.webp` stays; it is the Brentwood Police sedan in the municipal showcase.
+
+## Update 2026-12-01 (customer portal)
+
+Private portal at `/portal/` (customers) and `/portal/admin/` (staff). Plain HTML, CSS, and JS. Supabase keys go in `portal/js/config.js`; until they are pasted, the portal runs in demo mode with example data in the browser. Setup steps are in `portal/README.md`. Schema is `portal/supabase/schema.sql`. Portal pages are `noindex`. The public pages are unchanged except a Customer login link in the footer legal line. No prices on customer pages.
