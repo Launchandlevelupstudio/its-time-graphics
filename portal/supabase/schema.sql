@@ -577,6 +577,159 @@ create policy portal_staff_update on storage.objects
   with check (bucket_id in ('uploads', 'proofs', 'previews') and public.is_admin());
 
 -- ---------------------------------------------------------------------------
+-- Price list
+-- Customers do not read price_items or pricing_settings.
+-- They call my_price_book(), which returns one unit price for their
+-- organization's tier, plus the labor rate and hour rules.
+-- supplier_cost and material_margin stay on the staff side.
+-- ---------------------------------------------------------------------------
+
+do $$ begin
+  alter table public.organizations add column price_tier text not null default 'retail';
+exception when duplicate_column then null;
+end $$;
+
+do $$ begin
+  alter table public.organizations
+    add constraint organizations_price_tier_chk check (price_tier in ('retail', 'wholesale'));
+exception when duplicate_object then null;
+end $$;
+
+alter table public.requests add column if not exists quote jsonb;
+
+create table if not exists public.price_items (
+  id uuid primary key default gen_random_uuid(),
+  group_name text not null,
+  name text not null,
+  variant text not null default '',
+  unit text not null check (unit in ('sqft', 'item', 'vehicle', 'flat', 'hour')),
+  retail_price numeric(12,2) not null check (retail_price >= 0),
+  wholesale_price numeric(12,2) not null check (wholesale_price >= 0),
+  supplier_cost numeric(12,2) check (supplier_cost is null or supplier_cost >= 0),
+  note text not null default '',
+  labor_profile text not null default 'item',
+  sort_order integer not null default 0,
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.pricing_settings (
+  id integer primary key default 1 check (id = 1),
+  labor_rate numeric(12,2) not null check (labor_rate >= 0),
+  labor_rules jsonb not null default '{}'::jsonb,
+  material_margin numeric(8,2) check (material_margin is null or material_margin >= 0),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.price_items enable row level security;
+alter table public.pricing_settings enable row level security;
+
+drop policy if exists price_items_admin on public.price_items;
+create policy price_items_admin on public.price_items
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+drop policy if exists pricing_settings_admin on public.pricing_settings;
+create policy pricing_settings_admin on public.pricing_settings
+  for all to authenticated
+  using (public.is_admin())
+  with check (public.is_admin());
+
+revoke all on public.price_items from anon, authenticated;
+revoke all on public.pricing_settings from anon, authenticated;
+grant select, insert, update, delete on public.price_items to authenticated;
+grant select, insert, update, delete on public.pricing_settings to authenticated;
+
+create or replace function public.my_price_book()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  tier text;
+  rate numeric;
+  rules jsonb;
+  items jsonb;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in first';
+  end if;
+  if public.is_admin() then
+    raise exception 'Open the price list';
+  end if;
+  select o.price_tier into tier
+  from public.profiles p
+  join public.organizations o on o.id = p.organization_id
+  where p.id = auth.uid();
+  if tier is null or tier not in ('retail', 'wholesale') then
+    tier := 'retail';
+  end if;
+  select s.labor_rate, s.labor_rules into rate, rules
+  from public.pricing_settings s
+  where s.id = 1;
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', i.id,
+    'group_name', i.group_name,
+    'name', i.name,
+    'variant', i.variant,
+    'unit', i.unit,
+    'unit_price', case when tier = 'wholesale' then i.wholesale_price else i.retail_price end,
+    'note', i.note,
+    'labor_profile', i.labor_profile,
+    'sort_order', i.sort_order
+  ) order by i.sort_order, i.group_name, i.name, i.variant), '[]'::jsonb)
+  into items
+  from public.price_items i
+  where i.active;
+  return jsonb_build_object(
+    'labor_rate', coalesce(rate, 0),
+    'labor_rules', coalesce(rules, '{}'::jsonb),
+    'items', items
+  );
+end;
+$$;
+
+create or replace function public.attach_estimate(req_id uuid, payload jsonb)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r public.requests;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in first';
+  end if;
+  if payload is null or jsonb_typeof(payload) <> 'object' then
+    raise exception 'Add an estimate first';
+  end if;
+  select * into r from public.requests where id = req_id;
+  if r.id is null then
+    raise exception 'Not found';
+  end if;
+  if public.is_admin() or r.organization_id is distinct from public.my_org() then
+    raise exception 'Not allowed';
+  end if;
+  update public.requests
+    set quote = payload, updated_at = now()
+    where id = req_id;
+  insert into public.request_events (request_id, event_type, message, actor_email, audience)
+  values (req_id, 'comment', 'Customer attached an estimate for review.', auth.jwt() ->> 'email', 'shared');
+  return req_id;
+end;
+$$;
+
+revoke all on function public.my_price_book() from public, anon;
+revoke all on function public.attach_estimate(uuid, jsonb) from public, anon;
+grant execute on function public.my_price_book() to authenticated;
+grant execute on function public.attach_estimate(uuid, jsonb) to authenticated;
+
+-- ---------------------------------------------------------------------------
 -- EXAMPLE DATA
 -- Not real customers, people, vehicles, or artwork.
 -- Delete these rows before you go live, or leave them as a sandbox.
@@ -590,8 +743,15 @@ on conflict (id) do nothing;
 
 insert into public.product_areas (id, organization_id, name, type, config, sort_order, active, created_at) values
   ('22222222-2222-4222-8222-000000000001', '11111111-1111-4111-8111-000000000001', 'Business Cards', 'business_cards', '{"blurb":"","work_types":[]}'::jsonb, 1, true, '2026-10-01T15:00:00Z'),
-  ('22222222-2222-4222-8222-000000000002', '11111111-1111-4111-8111-000000000002', 'Fleet Graphics', 'fleet_graphics', '{"blurb":"","work_types":["Unit numbers","Decals/logos","Striping","Removal","Repair/replacement","Other"]}'::jsonb, 1, true, '2026-10-01T15:00:00Z')
+  ('22222222-2222-4222-8222-000000000002', '11111111-1111-4111-8111-000000000002', 'Fleet Graphics', 'fleet_graphics', '{"blurb":"","work_types":["Unit numbers","Decals/logos","Striping","Removal","Repair/replacement","Other"]}'::jsonb, 1, true, '2026-10-01T15:00:00Z'),
+  ('22222222-2222-4222-8222-000000000003', '11111111-1111-4111-8111-000000000001', 'Estimates', 'other', '{"blurb":"Estimates sent from Get an estimate.","work_types":[]}'::jsonb, 2, true, '2026-10-01T15:00:00Z'),
+  ('22222222-2222-4222-8222-000000000004', '11111111-1111-4111-8111-000000000002', 'Estimates', 'other', '{"blurb":"Estimates sent from Get an estimate.","work_types":[]}'::jsonb, 2, true, '2026-10-01T15:00:00Z')
 on conflict (id) do nothing;
+
+update public.organizations
+  set price_tier = 'wholesale'
+  where id = '11111111-1111-4111-8111-000000000002'
+    and notes = 'Example organization. Not a live account.';
 
 insert into public.templates (id, product_area_id, name, front_image, back_image, fields, quantity_options, sort_order, active, created_at) values
   ('33333333-3333-4333-8333-000000000001', '22222222-2222-4222-8222-000000000001', 'Version A', 'img/card-a-front.svg', 'img/card-a-back.svg',
@@ -675,4 +835,112 @@ insert into public.request_events (id, request_id, event_type, message, actor_em
   ('77777777-7777-4777-8777-000000000025', '55555555-5555-4555-8555-000000000015', 'submitted', 'Request submitted.', 'wssc.demo@example.com', 'shared', '2026-11-24T15:00:00.000Z'),
   ('77777777-7777-4777-8777-000000000026', '55555555-5555-4555-8555-000000000015', 'proof_uploaded', 'Example proof is ready to review.', 'owner.demo@example.com', 'shared', '2026-11-25T18:00:00.000Z'),
   ('77777777-7777-4777-8777-000000000027', '55555555-5555-4555-8555-000000000015', 'correction_requested', 'Please send a photo of the damaged door.', 'wssc.demo@example.com', 'shared', '2026-11-26T17:00:00.000Z')
+on conflict (id) do nothing;
+
+-- EXAMPLE_PRICE_LIST_START
+-- Example price list. Round placeholders, not shop prices.
+insert into public.pricing_settings (id, labor_rate, labor_rules, material_margin)
+values (1, 100, '{"round_to":0.25,"design_hours":{"ready":0,"basic":0.5,"custom":1.5,"complex":3},"weeding_hours_per_piece":{"simple":0,"moderate":0.125,"detailed":0.25},"numbers_hours_per_piece":{"2–3 inches":0.25,"4 inches":0.25,"5–6 inches":0.5,"7–8 inches":0.5,"9–10 inches":1},"install_hours":{"striping_per_piece":0.25,"apparel_per_location":0.25,"per_sqft":0.05,"per_item":0.5,"per_vehicle":1,"per_flat":1,"partial_wrap":4,"full_wrap":8,"removal_per_sqft":0.1}}'::jsonb, null)
+on conflict (id) do nothing;
+
+insert into public.price_items (
+  id, group_name, name, variant, unit, retail_price, wholesale_price, supplier_cost, note, labor_profile, sort_order, active
+) values
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000001', 'Vehicle graphics', 'Vehicle numbers', '2–3 inches | 2-mil cut vinyl', 'item', 18, 14, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 1, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000002', 'Vehicle graphics', 'Vehicle numbers', '2–3 inches | Special print / laminate / cut', 'item', 28, 24, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 2, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000003', 'Vehicle graphics', 'Vehicle numbers', '4 inches | 2-mil cut vinyl', 'item', 28, 24, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 3, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000004', 'Vehicle graphics', 'Vehicle numbers', '4 inches | Special print / laminate / cut', 'item', 48, 44, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 4, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000005', 'Vehicle graphics', 'Vehicle numbers', '5–6 inches | 2-mil cut vinyl', 'item', 48, 44, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 5, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000006', 'Vehicle graphics', 'Vehicle numbers', '5–6 inches | Special print / laminate / cut', 'item', 56, 52, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 6, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000007', 'Vehicle graphics', 'Vehicle numbers', '7–8 inches | 2-mil cut vinyl', 'item', 56, 52, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 7, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000008', 'Vehicle graphics', 'Vehicle numbers', '7–8 inches | Special print / laminate / cut', 'item', 72, 68, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 8, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000009', 'Vehicle graphics', 'Vehicle numbers', '9–10 inches | 2-mil cut vinyl', 'item', 72, 68, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 9, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000010', 'Vehicle graphics', 'Vehicle numbers', '9–10 inches | Special print / laminate / cut', 'item', 96, 92, null, 'Price is per number location. Application time is estimated at the end, not in this price.', 'numbers', 10, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000011', 'Vehicle graphics', 'Door lettering / logos', '', 'sqft', 28, 24, null, 'Measure each graphic, not the whole door. Design and installation are estimated at the end.', 'sqft', 11, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000012', 'Vehicle graphics', 'Vehicle striping', 'Solid-color cut vinyl', 'sqft', 18, 14, null, 'Quantity means individual strips or pieces. Enter the bounding width and height of one strip. Design is once for the line. Extra weeding is estimated at the end.', 'striping', 12, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000013', 'Vehicle graphics', 'Vehicle striping', 'Print — standard vehicle vinyl', 'sqft', 28, 24, null, 'Quantity means individual strips or pieces. Enter the bounding width and height of one strip. Design is once for the line. Extra weeding is estimated at the end.', 'striping', 13, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000014', 'Vehicle graphics', 'Vehicle striping', 'Print — premium cast', 'sqft', 48, 44, null, 'Quantity means individual strips or pieces. Enter the bounding width and height of one strip. Design is once for the line. Extra weeding is estimated at the end.', 'striping', 14, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000015', 'Vehicle graphics', 'Fleet graphics package', '', 'vehicle', 480, 476, null, 'Starting allowance for a basic graphics package. Installation is estimated at the end.', 'vehicle', 15, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000016', 'Vehicle graphics', 'Partial wrap', '', 'sqft', 28, 24, null, 'Enter the printed panel area. Installation is estimated at the end.', 'wrap_partial', 16, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000017', 'Vehicle graphics', 'Full wrap', '', 'sqft', 28, 24, null, 'Enter the production area, including overlap. Installation is estimated at the end.', 'wrap_full', 17, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000018', 'Vehicle graphics', 'Reflective graphics', '', 'sqft', 56, 52, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 18, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000019', 'Vehicle graphics', 'HIP reflective graphics', '', 'sqft', 64, 60, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 19, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000020', 'Vehicle graphics', 'Chevrons', '', 'sqft', 56, 52, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 20, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000021', 'Vehicle graphics', 'Window perforated film', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 21, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000022', 'Print & cut vinyl', 'Standard print + laminate', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 22, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000023', 'Print & cut vinyl', 'Cast print + laminate', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 23, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000024', 'Print & cut vinyl', 'Print on customer vinyl', '', 'sqft', 18, 14, null, 'Print on material you supply. Laminate and cutting are not included.', 'sqft', 24, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000025', 'Print & cut vinyl', 'Print only', '', 'sqft', 18, 14, null, 'Print only. Laminate and contour cutting are not included.', 'sqft', 25, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000026', 'Print & cut vinyl', 'Print / laminate / contour-cut', '', 'sqft', 28, 24, null, 'Ordinary weeding is in this price. Detailed weeding should be quoted as striping so the extra time can be estimated.', 'sqft', 26, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000027', 'Print & cut vinyl', 'Cut / weed / mask vinyl', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 27, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000028', 'Print & cut vinyl', 'Stickers / labels', '', 'sqft', 48, 44, null, 'Measure the sheet, including spacing.', 'sqft', 28, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000029', 'Print & cut vinyl', 'Decals', '', 'sqft', 28, 24, null, 'Measure the production area, including spacing.', 'sqft', 29, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000030', 'Signs & banners', 'Yard signs', '', 'item', 48, 44, null, 'Starting price for one standard single-sided yard sign. Adjust the options for sides, stakes, and hardware.', 'sign', 30, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000031', 'Signs & banners', 'Coroplast signs', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 31, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000032', 'Signs & banners', 'PVC signs', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 32, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000033', 'Signs & banners', 'Aluminum / ACM signs', '', 'sqft', 48, 44, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 33, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000034', 'Signs & banners', 'Acrylic signs', '', 'sqft', 56, 52, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 34, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000035', 'Signs & banners', 'Vehicle magnets', '', 'item', 28, 24, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 35, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000036', 'Signs & banners', 'Retractable banner', '', 'item', 160, 156, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 36, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000037', 'Signs & banners', 'A-frame signs', '', 'item', 120, 116, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 37, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000038', 'Signs & banners', 'Fabric / stretch backdrop', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 38, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000039', 'Signs & banners', 'Rigid / foam-board signs', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 39, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000040', 'Signs & banners', 'Posters / photo board', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 40, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000041', 'Signs & banners', 'Standard banner', '', 'sqft', 18, 14, null, 'Basic hems are included. Choose another edge if you need a different finish. Installation is estimated at the end.', 'sign', 41, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000042', 'Signs & banners', 'Mesh banner', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 42, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000043', 'Signs & banners', 'Flags', '', 'item', 200, 196, null, 'Starting allowance for one flag kit. It’s Time Graphics will confirm the size.', 'item', 43, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000044', 'Signs & banners', 'Routed / dimensional letters', '', 'item', 400, 396, null, 'Starting allowance for a small letter set. It’s Time Graphics will confirm the count and thickness.', 'item', 44, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000045', 'Signs & banners', 'Window graphics', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 45, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000046', 'Signs & banners', 'Wall graphics', '', 'sqft', 28, 24, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 46, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000047', 'Signs & banners', 'Floor graphics', '', 'sqft', 18, 14, null, 'Floor-rated print and laminate. Installation is estimated at the end.', 'floor', 47, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000048', 'Events & displays', 'Backdrop wrap — customer panels', '', 'sqft', 28, 24, null, 'Printed vinyl for panels you supply. Wrapping time is estimated at the end.', 'sqft', 48, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000049', 'Events & displays', 'Backdrop — fabricated & supplied', '', 'flat', 2800, 2796, null, 'Starting price for a fabricated and wrapped backdrop package. Delivery and on-site setup are separate lines.', 'flat', 49, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000050', 'Events & displays', 'Arch / half-moon / insert panel', '', 'sqft', 48, 44, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sqft', 50, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000051', 'Events & displays', 'Foam display cubes / towers', '', 'item', 640, 636, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 51, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000052', 'Events & displays', 'Cardboard display cubes / towers', '', 'item', 720, 716, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 52, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000053', 'Events & displays', 'Reusable display structure', '', 'item', 840, 836, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 53, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000054', 'Events & displays', 'Freestanding stand / cutout', '', 'item', 640, 636, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 54, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000055', 'Events & displays', 'Welcome sign', '', 'item', 240, 236, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 55, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000056', 'Events & displays', 'Seating chart', '', 'item', 280, 276, null, 'Includes a basic layout. A larger design level adds time in Estimated labor.', 'item', 56, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000057', 'Events & displays', 'Event foam-board display', '', 'item', 240, 236, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 57, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000058', 'Events & displays', 'Dance-floor / floor graphic', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'floor', 58, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000059', 'Events & displays', 'Event banner', '', 'sqft', 18, 14, null, 'Enter the width and height of one piece. The line price is materials and production. Design and installation are estimated at the end.', 'sign', 59, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000060', 'Events & displays', 'Event package', '', 'flat', 1200, 1196, null, 'Starting allowance for a package. It’s Time Graphics will review what is included.', 'flat', 60, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000061', 'Events & displays', 'Display rental', '', 'flat', 400, 396, null, 'Rental allowance. Delivery and setup can be added as their own lines.', 'flat', 61, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000062', 'Events & displays', 'Event delivery', '', 'flat', 160, 156, null, 'Local delivery allowance. It’s Time Graphics will confirm distance.', 'flat', 62, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000063', 'Events & displays', 'Event setup', '', 'hour', 0, 0, null, 'Enter the hours to estimate. The time is listed under Estimated labor.', 'install', 63, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000064', 'Events & displays', 'Event removal', '', 'hour', 0, 0, null, 'Enter the hours to estimate. The time is listed under Estimated labor.', 'install', 64, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000065', 'Apparel & badges', 'DTF graphics applied to apparel', '', 'item', 0, 0, null, 'Garments are included only when It’s Time Graphics supplies them. Pressing time is estimated at the end.', 'apparel', 65, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000066', 'Apparel & badges', 'Apparel package', '', 'item', 0, 0, null, 'Same steps as applied graphics. Use it when the order is a set of garments.', 'apparel', 66, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000067', 'Apparel & badges', 'PVC badges', '', 'item', 18, 14, null, 'The line price is materials and production for each one. Installation is estimated at the end.', 'item', 67, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000068', 'Apparel & badges', 'Standard T-shirt', '', 'item', 28, 24, null, 'Blank garment price, charged only when It’s Time Graphics supplies it.', 'garment', 68, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000069', 'Apparel & badges', 'Apron', '', 'item', 48, 44, null, 'Blank garment price, charged only when It’s Time Graphics supplies it.', 'garment', 69, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000070', 'Apparel & badges', 'Hoodie / sweatshirt', '', 'item', 64, 60, null, 'Blank garment price, charged only when It’s Time Graphics supplies it.', 'garment', 70, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000071', 'Apparel & badges', 'Other garment', '', 'item', 0, 0, null, 'Placeholder. It’s Time Graphics will price this garment on review.', 'garment', 71, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000072', 'Apparel & badges', 'DTF transfer', 'Up to 4 inches', 'item', 18, 14, null, 'Transfer price for one print location. Pressing is estimated as labor.', 'transfer', 72, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000073', 'Apparel & badges', 'DTF transfer', 'Up to 8 inches', 'item', 28, 24, null, 'Transfer price for one print location. Pressing is estimated as labor.', 'transfer', 73, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000074', 'Apparel & badges', 'DTF transfer', 'Up to 12 inches', 'item', 48, 44, null, 'Transfer price for one print location. Pressing is estimated as labor.', 'transfer', 74, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000076', 'Apparel & badges', 'DTF transfer', 'Over 12 inches', 'item', 64, 60, null, 'Transfer price for one print location. Pressing is estimated as labor.', 'transfer', 76, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000077', 'Design & labor', 'Design / layout', '', 'hour', 0, 0, null, 'Charged as time at the end, once for the line.', 'design', 77, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000078', 'Design & labor', 'Artwork recreation / vector work', '', 'hour', 0, 0, null, 'Charged as time at the end, once for the line.', 'design', 78, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000079', 'Design & labor', 'Installation only', '', 'hour', 0, 0, null, 'Enter the hours to estimate.', 'install', 79, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000080', 'Design & labor', 'Graphics removal', '', 'sqft', 0, 0, null, 'Removal time is estimated from the area.', 'removal', 80, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000081', 'Design & labor', 'Custom service', '', 'flat', 0, 0, null, 'It’s Time Graphics will review this and confirm the price.', 'flat', 81, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000082', 'Add-ons', 'Gloss laminate', 'finish', 'item', 18, 14, null, 'Per sign, added to materials.', 'addon', 82, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000083', 'Add-ons', 'Matte laminate', 'finish', 'item', 18, 14, null, 'Per sign, added to materials.', 'addon', 83, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000084', 'Add-ons', 'Dry-erase laminate', 'finish', 'item', 28, 24, null, 'Per sign, added to materials.', 'addon', 84, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000085', 'Add-ons', 'Anti-graffiti laminate', 'finish', 'item', 48, 44, null, 'Per sign, added to materials.', 'addon', 85, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000086', 'Add-ons', 'Rounded corners', 'shape', 'item', 18, 14, null, 'Per sign, added to materials.', 'addon', 86, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000087', 'Add-ons', 'Custom contour', 'shape', 'item', 28, 24, null, 'Per sign, added to materials.', 'addon', 87, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000088', 'Add-ons', 'Straight trim', 'edge', 'item', 0, 0, null, 'No extra charge in this example list.', 'addon', 88, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000089', 'Add-ons', 'Reinforced hems', 'edge', 'item', 18, 14, null, 'Per sign, added to materials.', 'addon', 89, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000090', 'Add-ons', 'Pole pocket top', 'edge', 'item', 18, 14, null, 'Per sign. Poles are separate.', 'addon', 90, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000091', 'Add-ons', 'Pole pockets top and bottom', 'edge', 'item', 28, 24, null, 'Per sign. Poles are separate.', 'addon', 91, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000092', 'Add-ons', 'Pole pockets sides', 'edge', 'item', 28, 24, null, 'Per sign. Poles are separate.', 'addon', 92, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000093', 'Add-ons', 'Standard H-stake', 'stake', 'item', 18, 14, null, 'Hardware only. Installation is estimated separately.', 'addon', 93, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000094', 'Add-ons', 'Heavy-duty H-stake', 'stake', 'item', 28, 24, null, 'Hardware only. Installation is estimated separately.', 'addon', 94, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000095', 'Add-ons', 'Grommet', 'grommet', 'item', 18, 14, null, 'Each grommet, added to materials.', 'addon', 95, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000096', 'Add-ons', 'Easel', 'hardware', 'item', 48, 44, null, 'Hardware only.', 'addon', 96, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000097', 'Add-ons', 'Display stand', 'hardware', 'item', 64, 60, null, 'Hardware only.', 'addon', 97, true),
+  ('bbbbbbbb-bbbb-4bbb-8bbb-000000000098', 'Add-ons', 'Suction cup set', 'hardware', 'item', 18, 14, null, 'Hardware only.', 'addon', 98, true)
 on conflict (id) do nothing;

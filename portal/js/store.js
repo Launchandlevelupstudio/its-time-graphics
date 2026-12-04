@@ -2,6 +2,8 @@
 
 import { SUPABASE_ANON_KEY, SUPABASE_URL, isConfigured } from './config.js';
 import { seedData } from './demo-data.js';
+import { parsePricePaste } from './price-import.js';
+import { normalizeRules } from './quote-calc.js';
 import { fieldId, parseVehicleCsv, portalAsset, slugify, validEmail } from './ui.js';
 
 const DATA_KEY = 'itg-portal-demo-v1';
@@ -64,6 +66,124 @@ function memoryStorage() {
   };
 }
 
+function ensureDemoPricing(data) {
+  const fresh = seedData();
+  let changed = false;
+  if (!Array.isArray(data.price_items) || !data.price_items.length) {
+    data.price_items = fresh.price_items;
+    changed = true;
+  }
+  if (!data.pricing_settings) {
+    data.pricing_settings = fresh.pricing_settings;
+    changed = true;
+  }
+  data.organizations.forEach((org) => {
+    if (!org.price_tier) {
+      const match = fresh.organizations.find((row) => row.id === org.id);
+      org.price_tier = match ? match.price_tier : 'retail';
+      changed = true;
+    }
+  });
+  fresh.product_areas.forEach((area) => {
+    if (area.type === 'other' && !data.product_areas.some((row) => row.id === area.id)) {
+      data.product_areas.push(area);
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+function tierOf(value, fallback) {
+  if (value === 'wholesale' || value === 'retail') return value;
+  return fallback === 'wholesale' ? 'wholesale' : 'retail';
+}
+
+function customerPriceBook(data, tier) {
+  const settings = data.pricing_settings || { labor_rate: 0, labor_rules: {} };
+  const useWholesale = tier === 'wholesale';
+  return {
+    example: true,
+    labor_rate: Number(settings.labor_rate) || 0,
+    labor_rules: normalizeRules(settings.labor_rules),
+    items: (data.price_items || []).filter((item) => item.active !== false).map((item) => ({
+      id: item.id,
+      group_name: item.group_name,
+      name: item.name,
+      variant: item.variant || '',
+      unit: item.unit,
+      unit_price: useWholesale ? item.wholesale_price : item.retail_price,
+      note: item.note || '',
+      labor_profile: item.labor_profile,
+      sort_order: item.sort_order || 0,
+    })),
+  };
+}
+
+function sanitizeQuote(quote) {
+  const src = quote && typeof quote === 'object' ? quote : null;
+  if (!src || !Array.isArray(src.lines) || !src.lines.length) throw new Error('Add at least one line to the estimate.');
+  if (src.lines.length > 30) throw new Error('Send 30 lines or fewer.');
+  const num = (value) => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.round(n * 100) / 100;
+  };
+  const text = (value, max) => clean(value, max);
+  return {
+    example: !!src.example,
+    disclaimer: text(src.disclaimer, 400) || 'Estimate only. Subject to review by It’s Time Graphics.',
+    lines: src.lines.map((line) => ({
+      name: text(line.name, 160),
+      group: text(line.group, 160),
+      detail: text(line.detail, 1000),
+      qty_label: text(line.qty_label, 180),
+      material: num(line.material),
+      notes: Array.isArray(line.notes) ? line.notes.slice(0, 8).map((note) => text(note, 400)) : [],
+    })),
+    labor: (Array.isArray(src.labor) ? src.labor : []).slice(0, 80).map((row) => ({
+      label: text(row.label, 200),
+      service: text(row.service, 160),
+      hours: num(row.hours),
+      amount: num(row.amount),
+    })),
+    material_total: num(src.material_total),
+    labor_total: num(src.labor_total),
+    total: num(src.total),
+    labor_rate: num(src.labor_rate),
+  };
+}
+
+function priceRecord(input, existing) {
+  const unit = ['sqft', 'item', 'vehicle', 'flat', 'hour'].includes(input.unit) ? input.unit : 'item';
+  const retail = Number(input.retail_price);
+  const wholesale = Number(input.wholesale_price);
+  if (!Number.isFinite(retail) || retail < 0 || !Number.isFinite(wholesale) || wholesale < 0) {
+    throw new Error('Enter retail and wholesale prices as numbers.');
+  }
+  const group = clean(input.group_name, 160);
+  const name = clean(input.name, 160);
+  if (!group || !name) throw new Error('Add a group and a service name.');
+  let supplier = null;
+  if (input.supplier_cost != null && String(input.supplier_cost).trim() !== '') {
+    supplier = Number(input.supplier_cost);
+    if (!Number.isFinite(supplier) || supplier < 0) throw new Error('Supplier cost has to be a number, or blank.');
+  }
+  return {
+    id: (existing && existing.id) || input.id || newId(),
+    group_name: group,
+    name,
+    variant: clean(input.variant, 160),
+    unit,
+    retail_price: Math.round(retail * 100) / 100,
+    wholesale_price: Math.round(wholesale * 100) / 100,
+    supplier_cost: supplier == null ? null : Math.round(supplier * 100) / 100,
+    note: clean(input.note, 500),
+    labor_profile: clean(input.labor_profile, 40) || 'item',
+    sort_order: Number(input.sort_order) > 0 ? Math.round(Number(input.sort_order)) : (existing && existing.sort_order) || 1,
+    active: input.active !== false,
+  };
+}
+
 function createDemoBackend(storage) {
   const ls = storage || globalThis.localStorage;
 
@@ -72,7 +192,10 @@ function createDemoBackend(storage) {
       const raw = ls.getItem(DATA_KEY);
       if (raw) {
         const data = JSON.parse(raw);
-        if (data && data.version === 1 && Array.isArray(data.organizations)) return data;
+        if (data && data.version === 1 && Array.isArray(data.organizations)) {
+          if (ensureDemoPricing(data)) save(data);
+          return data;
+        }
       }
     } catch (error) {
       /* fall through and reseed */
@@ -165,6 +288,7 @@ function createDemoBackend(storage) {
       template_name: template ? template.name : '',
       vehicle_id: row.vehicle_id,
       vehicle_label: vehicle ? vehicle.label : '',
+      quote: row.quote || null,
     };
   }
 
@@ -235,7 +359,13 @@ function createDemoBackend(storage) {
       const current = requireSession();
       const data = load();
       let rows = data.organizations.slice();
-      if (current.role !== 'admin') rows = rows.filter((row) => row.id === current.organization_id);
+      if (current.role !== 'admin') {
+        rows = rows.filter((row) => row.id === current.organization_id).map((row) => {
+          const copy = { ...row };
+          delete copy.price_tier;
+          return copy;
+        });
+      }
       rows.sort((a, b) => a.name.localeCompare(b.name));
       return rows;
     },
@@ -256,11 +386,19 @@ function createDemoBackend(storage) {
           slug = `${slugify(name)}-${n}`;
           n += 1;
         }
-        row = { id: newId(), name, slug, notes: clean(input.notes, 2000), created_at: now };
+        row = {
+          id: newId(),
+          name,
+          slug,
+          notes: clean(input.notes, 2000),
+          price_tier: tierOf(input.price_tier, 'retail'),
+          created_at: now,
+        };
         data.organizations.push(row);
       } else {
         row.name = name;
         row.notes = clean(input.notes, 2000);
+        row.price_tier = tierOf(input.price_tier, row.price_tier);
       }
       save(data);
       return row;
@@ -511,6 +649,7 @@ function createDemoBackend(storage) {
         created_at: now,
         updated_at: now,
         submitted_by: current.id,
+        quote: input.quote || null,
       };
       data.requests.push(row);
       files.forEach((file) => {
@@ -533,6 +672,124 @@ function createDemoBackend(storage) {
       });
       save(data);
       return packDetail(data, row, current);
+    },
+
+    async listCustomerPrices() {
+      const current = requireSession();
+      if (current.role !== 'customer') throw new Error('Sign in as a customer to build an estimate.');
+      const data = load();
+      const org = byId(data.organizations, current.organization_id);
+      const tier = org && org.price_tier === 'wholesale' ? 'wholesale' : 'retail';
+      return customerPriceBook(data, tier);
+    },
+
+    async listPriceItems() {
+      requireAdmin();
+      const data = load();
+      return (data.price_items || []).slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || a.name.localeCompare(b.name));
+    },
+
+    async getPricingSettings() {
+      requireAdmin();
+      const data = load();
+      const settings = data.pricing_settings || { labor_rate: 0, labor_rules: {}, material_margin: null };
+      return {
+        labor_rate: Number(settings.labor_rate) || 0,
+        labor_rules: normalizeRules(settings.labor_rules),
+        material_margin: settings.material_margin == null ? null : Number(settings.material_margin),
+        example: true,
+      };
+    },
+
+    async savePricingSettings(input) {
+      requireAdmin();
+      const data = load();
+      const rate = Number(input.labor_rate);
+      if (!Number.isFinite(rate) || rate < 0) throw new Error('Enter a labor rate.');
+      let margin = null;
+      if (input.material_margin != null && String(input.material_margin).trim() !== '') {
+        margin = Number(input.material_margin);
+        if (!Number.isFinite(margin) || margin < 0) throw new Error('The margin field has to be a number, or blank.');
+      }
+      data.pricing_settings = {
+        id: 1,
+        labor_rate: Math.round(rate * 100) / 100,
+        labor_rules: normalizeRules(input.labor_rules),
+        material_margin: margin,
+        example: true,
+      };
+      save(data);
+      return data.pricing_settings;
+    },
+
+    async savePriceItem(input) {
+      requireAdmin();
+      const data = load();
+      if (!Array.isArray(data.price_items)) data.price_items = [];
+      const existing = input.id ? byId(data.price_items, input.id) : null;
+      if (input.id && !existing) throw new Error('That service is missing.');
+      const row = priceRecord(input, existing);
+      if (existing) Object.assign(existing, row);
+      else data.price_items.push(row);
+      save(data);
+      return row;
+    },
+
+    async deletePriceItem(id) {
+      requireAdmin();
+      const data = load();
+      const before = (data.price_items || []).length;
+      data.price_items = (data.price_items || []).filter((item) => item.id !== id);
+      if (data.price_items.length === before) throw new Error('That service is missing.');
+      save(data);
+    },
+
+    async importPriceList(text) {
+      requireAdmin();
+      const parsed = parsePricePaste(text);
+      const data = load();
+      data.price_items = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
+      if (!data.pricing_settings) data.pricing_settings = { id: 1, labor_rate: 0, labor_rules: {}, material_margin: null, example: true };
+      if (parsed.labor_rate != null) data.pricing_settings.labor_rate = parsed.labor_rate;
+      if (parsed.labor_rules) data.pricing_settings.labor_rules = normalizeRules(parsed.labor_rules);
+      if (Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) data.pricing_settings.material_margin = parsed.material_margin;
+      save(data);
+      return { count: data.price_items.length };
+    },
+
+    async submitEstimate(input) {
+      const current = requireSession();
+      if (current.role !== 'customer') throw new Error('Use a customer sign-in to send an estimate.');
+      const quote = sanitizeQuote(input.quote);
+      const data = load();
+      if (input.request_id) {
+        const row = byId(data.requests, input.request_id);
+        if (!row || row.organization_id !== current.organization_id) throw new Error('That request isn’t on your account.');
+        const now = new Date().toISOString();
+        row.quote = quote;
+        row.updated_at = now;
+        data.events.push({
+          id: newId(),
+          request_id: row.id,
+          event_type: 'comment',
+          message: 'Customer attached an estimate for review.',
+          actor_email: current.email,
+          audience: 'shared',
+          created_at: now,
+        });
+        save(data);
+        return packDetail(data, row, current);
+      }
+      const areas = data.product_areas.filter((area) => area.organization_id === current.organization_id && area.active);
+      const area = areas.find((item) => item.type === 'other' && /estimate/i.test(item.name)) || areas.find((item) => item.type === 'other');
+      if (!area) throw new Error('Ask It’s Time Graphics to add an Estimates product area (type Other) on your account.');
+      return this.createRequest({
+        product_area_id: area.id,
+        work_type: 'Estimate',
+        values: { details: 'Estimate sent from the quote calculator.' },
+        notes: input.notes,
+        quote,
+      });
     },
 
     async uploadProof(requestId, file, options) {
@@ -944,7 +1201,9 @@ async function createLiveBackend() {
     },
 
     async listOrganizations() {
-      const { data, error } = await supabase.from('organizations').select('*').order('name');
+      const current = await session();
+      const columns = current && current.role === 'admin' ? '*' : 'id, name, slug, notes, created_at';
+      const { data, error } = await supabase.from('organizations').select(columns).order('name');
       if (error) throw fail(error);
       return data || [];
     },
@@ -953,6 +1212,7 @@ async function createLiveBackend() {
       const name = clean(input.name, 160);
       if (!name) throw new Error('Add the organization name.');
       const payload = { name, notes: clean(input.notes, 2000), slug: slugify(name) };
+      if (input.price_tier === 'retail' || input.price_tier === 'wholesale') payload.price_tier = input.price_tier;
       if (input.id) {
         const { data, error } = await supabase.from('organizations').update(payload).eq('id', input.id).select().single();
         if (error) throw fail(error);
@@ -1121,7 +1381,7 @@ async function createLiveBackend() {
       }
       let events = (data.events || []).slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
       if (current && current.role !== 'admin') events = events.filter((event) => event.audience !== 'staff');
-      return { ...list, template, vehicle: data.vehicle, area: data.product_area, files, proofs, events };
+      return { ...list, template, vehicle: data.vehicle, area: data.product_area, files, proofs, events, quote: data.quote || null };
     },
 
     async createRequest(input) {
@@ -1304,6 +1564,125 @@ async function createLiveBackend() {
         demo: false,
       };
     },
+
+    async listCustomerPrices() {
+      const current = await session();
+      if (!current || current.role !== 'customer') throw new Error('Sign in as a customer to build an estimate.');
+      const { data, error } = await supabase.rpc('my_price_book');
+      if (error) throw fail(error);
+      const book = data || {};
+      return {
+        example: false,
+        labor_rate: Number(book.labor_rate) || 0,
+        labor_rules: normalizeRules(book.labor_rules),
+        items: Array.isArray(book.items) ? book.items : [],
+      };
+    },
+
+    async listPriceItems() {
+      const { data, error } = await supabase.from('price_items').select('*').order('sort_order');
+      if (error) throw fail(error);
+      return data || [];
+    },
+
+    async getPricingSettings() {
+      const { data, error } = await supabase.from('pricing_settings').select('labor_rate, labor_rules, material_margin').eq('id', 1).maybeSingle();
+      if (error) throw fail(error);
+      return {
+        labor_rate: data ? Number(data.labor_rate) || 0 : 0,
+        labor_rules: normalizeRules(data && data.labor_rules),
+        material_margin: data && data.material_margin != null ? Number(data.material_margin) : null,
+        example: false,
+      };
+    },
+
+    async savePricingSettings(input) {
+      const rate = Number(input.labor_rate);
+      if (!Number.isFinite(rate) || rate < 0) throw new Error('Enter a labor rate.');
+      let margin = null;
+      if (input.material_margin != null && String(input.material_margin).trim() !== '') {
+        margin = Number(input.material_margin);
+        if (!Number.isFinite(margin) || margin < 0) throw new Error('The margin field has to be a number, or blank.');
+      }
+      const payload = {
+        id: 1,
+        labor_rate: Math.round(rate * 100) / 100,
+        labor_rules: normalizeRules(input.labor_rules),
+        material_margin: margin,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await supabase.from('pricing_settings').upsert(payload).select('labor_rate, labor_rules, material_margin').single();
+      if (error) throw fail(error);
+      return data;
+    },
+
+    async savePriceItem(input) {
+      const existingId = input.id || null;
+      const row = priceRecord(input, existingId ? { id: existingId } : null);
+      const { data, error } = await supabase.from('price_items').upsert(row).select('*').single();
+      if (error) throw fail(error);
+      return data;
+    },
+
+    async deletePriceItem(id) {
+      const { error } = await supabase.from('price_items').delete().eq('id', id);
+      if (error) throw fail(error);
+    },
+
+    async importPriceList(text) {
+      const parsed = parsePricePaste(text);
+      const rows = parsed.items.map((item, index) => priceRecord({ ...item, id: newId(), sort_order: item.sort_order || index + 1 }));
+      const { error: clearError } = await supabase.from('price_items').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      if (clearError) throw fail(clearError);
+      if (rows.length) {
+        const { error } = await supabase.from('price_items').insert(rows);
+        if (error) throw fail(error);
+      }
+      if (parsed.labor_rate != null || parsed.labor_rules || Object.prototype.hasOwnProperty.call(parsed, 'material_margin')) {
+        const current = await this.getPricingSettings();
+        await this.savePricingSettings({
+          labor_rate: parsed.labor_rate != null ? parsed.labor_rate : current.labor_rate,
+          labor_rules: parsed.labor_rules ? parsed.labor_rules : current.labor_rules,
+          material_margin: Object.prototype.hasOwnProperty.call(parsed, 'material_margin') ? parsed.material_margin : current.material_margin,
+        });
+      }
+      return { count: rows.length };
+    },
+
+    async submitEstimate(input) {
+      const current = await session();
+      if (!current || current.role !== 'customer') throw new Error('Use a customer sign-in to send an estimate.');
+      const quote = sanitizeQuote(input.quote);
+      if (input.request_id) {
+        const { error } = await supabase.rpc('attach_estimate', { req_id: input.request_id, payload: quote });
+        if (error) throw fail(error);
+        return this.getRequest(input.request_id);
+      }
+      const areas = await this.listProductAreas(current.organization_id, true);
+      const area = areas.find((item) => item.type === 'other' && /estimate/i.test(item.name)) || areas.find((item) => item.type === 'other');
+      if (!area) throw new Error('Ask It’s Time Graphics to add an Estimates product area (type Other) on your account.');
+      const payload = {
+        organization_id: current.organization_id,
+        product_area_id: area.id,
+        work_type: 'Estimate',
+        values: { details: 'Estimate sent from the quote calculator.' },
+        notes: clean(input.notes, 4000),
+        quote,
+        status: 'awaiting',
+        correction_requested: false,
+      };
+      const { data, error } = await supabase.from('requests').insert(payload).select().single();
+      if (error) throw fail(error);
+      const { error: eventError } = await supabase.from('request_events').insert({
+        request_id: data.id,
+        event_type: 'submitted',
+        message: 'Estimate submitted for review.',
+        actor_email: current.email,
+        audience: 'shared',
+      });
+      if (eventError) throw fail(eventError);
+      return this.getRequest(data.id);
+    },
   };
 }
 
@@ -1361,6 +1740,14 @@ export const addNote = api('addNote');
 export const listInvites = api('listInvites');
 export const listProfiles = api('listProfiles');
 export const inviteUser = api('inviteUser');
+export const listCustomerPrices = api('listCustomerPrices');
+export const listPriceItems = api('listPriceItems');
+export const getPricingSettings = api('getPricingSettings');
+export const savePricingSettings = api('savePricingSettings');
+export const savePriceItem = api('savePriceItem');
+export const deletePriceItem = api('deletePriceItem');
+export const importPriceList = api('importPriceList');
+export const submitEstimate = api('submitEstimate');
 
 export function listenersAreReady() {
   return listenersReady;
