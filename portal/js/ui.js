@@ -304,7 +304,7 @@ export function showAlert(form, message, tone) {
 }
 
 export function focusHeading() {
-  const heading = document.querySelector('#main h1');
+  const heading = document.querySelector('#main h1:not(.sr)') || document.querySelector('#main h2');
   if (!heading) return;
   heading.setAttribute('tabindex', '-1');
   try {

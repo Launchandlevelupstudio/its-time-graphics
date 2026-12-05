@@ -1,4 +1,7 @@
 // Example data for demo mode. Not real customers, people, vehicles, or artwork.
+// Example prices live in example-prices.js and are placeholders, not the shop list.
+
+import { examplePriceItems, examplePricingSettings } from './example-prices.js';
 
 export const CARD_FIELDS = [
   { id: 'full_name', label: 'Full name', type: 'text', required: true },
@@ -25,6 +28,8 @@ export const ID = {
   orgWssc: '11111111-1111-4111-8111-000000000002',
   areaCards: '22222222-2222-4222-8222-000000000001',
   areaFleet: '22222222-2222-4222-8222-000000000002',
+  areaEstimateBhpd: '22222222-2222-4222-8222-000000000003',
+  areaEstimateWssc: '22222222-2222-4222-8222-000000000004',
   tplA: '33333333-3333-4333-8333-000000000001',
   tplB: '33333333-3333-4333-8333-000000000002',
   tplC: '33333333-3333-4333-8333-000000000003',
@@ -116,7 +121,7 @@ export function seedData() {
     reference,
     created_at: created,
     updated_at: updated,
-    submitted_by: null,
+    submitted_by: ID.userBhpd,
   });
 
   const fleet = (id, vehicleId, workType, unit, details, status, correction, reference, created, updated) => ({
@@ -134,7 +139,7 @@ export function seedData() {
     reference,
     created_at: created,
     updated_at: updated,
-    submitted_by: null,
+    submitted_by: ID.userWssc,
   });
 
   const requests = [
@@ -198,12 +203,14 @@ export function seedData() {
 
   return {
     version: 1,
+    pricing_version: 2,
     organizations: [
       {
         id: ID.orgBhpd,
         name: 'Berwyn Heights Police Department',
         slug: 'berwyn-heights-police-department',
         notes: 'Example organization. Not a live account.',
+        price_tier: 'retail',
         created_at: '2026-10-01T15:00:00.000Z',
       },
       {
@@ -211,6 +218,7 @@ export function seedData() {
         name: 'WSSC Water',
         slug: 'wssc-water',
         notes: 'Example organization. Not a live account.',
+        price_tier: 'wholesale',
         created_at: '2026-10-01T15:00:00.000Z',
       },
     ],
@@ -271,6 +279,26 @@ export function seedData() {
         active: true,
         created_at: '2026-10-01T15:00:00.000Z',
       },
+      {
+        id: ID.areaEstimateBhpd,
+        organization_id: ID.orgBhpd,
+        name: 'Estimates',
+        type: 'other',
+        config: { blurb: 'Estimates sent from Get an estimate.', work_types: [] },
+        sort_order: 2,
+        active: true,
+        created_at: '2026-10-01T15:00:00.000Z',
+      },
+      {
+        id: ID.areaEstimateWssc,
+        organization_id: ID.orgWssc,
+        name: 'Estimates',
+        type: 'other',
+        config: { blurb: 'Estimates sent from Get an estimate.', work_types: [] },
+        sort_order: 2,
+        active: true,
+        created_at: '2026-10-01T15:00:00.000Z',
+      },
     ],
     templates: [
       {
@@ -321,5 +349,7 @@ export function seedData() {
     request_files: files,
     proofs,
     events,
+    price_items: examplePriceItems(),
+    pricing_settings: examplePricingSettings(),
   };
 }

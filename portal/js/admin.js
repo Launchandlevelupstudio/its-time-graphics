@@ -1,5 +1,7 @@
 import * as store from './store.js';
 import { CARD_FIELDS, ID, WORK_TYPES } from './demo-data.js';
+import { deletePriceItem, handlePriceForm, pricesView } from './admin-prices.js';
+import { bookFromRows, checkedEstimateHtml, estimateHtml } from './quote-calc.js';
 import {
   alertBox, badgeHtml, bindZoom, esc, filesHtml, formatDate, formatWhen, imgTag,
   isImageRef, openZoom, parseHash, showAlert, statusMeta, summaryHtml, timelineHtml, typeLabel, focusHeading,
@@ -168,6 +170,7 @@ async function draw(session, route) {
   if (route.parts[0] === 'templates') return templatesView(route);
   if (route.parts[0] === 'vehicles') return vehiclesView(route);
   if (route.parts[0] === 'invites') return invitesView();
+  if (route.parts[0] === 'prices') return frame('Price list', await pricesView(route), true);
   return requestsView(route, session);
 }
 
@@ -302,12 +305,27 @@ async function requestView(id) {
           <button class="btn o" type="submit">Save note</button>
         </form>
         <aside class="panel quote-panel">
-          <h2>Suggested quote</h2>
-          <p class="kicker">Pricing will be added later</p>
-          <p>This panel is for staff only. Quote math will show here in a future update. Customers never see prices.</p>
+          <h2>Customer estimate</h2>
+          ${bundle.quote ? await staffQuoteHtml(bundle) : '<p>No estimate yet. When the customer sends one from Get an estimate, it shows here for review.</p>'}
         </aside>
       </div>
     </div>`, true);
+}
+
+async function staffQuoteHtml(bundle) {
+  try {
+    const [items, settings, orgs] = await Promise.all([
+      store.listPriceItems(),
+      store.getPricingSettings(),
+      store.listOrganizations(),
+    ]);
+    const org = orgs.find((row) => row.id === bundle.organization_id);
+    const tier = org && org.price_tier === 'wholesale' ? 'wholesale' : 'retail';
+    const book = bookFromRows(items, settings, tier);
+    return checkedEstimateHtml(bundle.quote, book);
+  } catch (error) {
+    return `<div class="form-alert" role="status" id="quote-check"><p><strong>Not verified.</strong> ${esc(error.message)}</p></div>${estimateHtml({ ...bundle.quote, unverified: true })}`;
+  }
 }
 
 function proofFigure(proof) {
@@ -336,6 +354,12 @@ async function orgsView(route) {
       <input id="org-name" name="org_name" required value="${esc(editing ? editing.name : '')}">
       <label for="org-notes">Notes <span class="req-mark">(optional, staff only)</span></label>
       <textarea id="org-notes" name="notes">${esc(editing ? editing.notes || '' : '')}</textarea>
+      <label for="org-tier">Price tier</label>
+      <select id="org-tier" name="price_tier">
+        <option value="retail"${!editing || editing.price_tier !== 'wholesale' ? ' selected' : ''}>Retail</option>
+        <option value="wholesale"${editing && editing.price_tier === 'wholesale' ? ' selected' : ''}>Wholesale / trade</option>
+      </select>
+      <p class="help">The customer cannot change this. Their estimates use only this tier.</p>
       <div class="actions"><button class="btn p" type="submit">${editing ? 'Save changes' : 'Add organization'}</button>${editing ? '<a class="btn o" href="#/orgs">Add another</a>' : ''}</div>
     </form>
     <h2>Current organizations</h2>
@@ -551,6 +575,7 @@ async function onSubmit(event) {
         id: form.dataset.id,
         name: form.elements.org_name.value,
         notes: form.elements.notes.value,
+        price_tier: form.elements.price_tier.value,
       });
       flash = `Saved ${saved.name}.`;
       focusNext = true;
@@ -666,6 +691,20 @@ async function onSubmit(event) {
       flash = 'Staff note saved.';
       focusNext = true;
       go(`#/request/${form.dataset.id}`);
+      return;
+    }
+    const priced = await handlePriceForm(form);
+    if (priced) {
+      if (priced.cancel) return;
+      if (priced.hash) {
+        flash = priced.flash;
+        focusNext = true;
+        go(priced.hash);
+        return;
+      }
+      flash = priced;
+      focusNext = true;
+      go('#/prices');
     }
   } catch (error) {
     showAlert(form, error.message);
@@ -687,6 +726,24 @@ async function onClick(event) {
     } catch (error) {
       button.disabled = false;
       const form = document.getElementById('magic-form');
+      if (form) showAlert(form, error.message);
+    }
+    return;
+  }
+  if (action === 'delete-price') {
+    button.disabled = true;
+    try {
+      const message = await deletePriceItem(button.dataset.id);
+      if (!message) {
+        button.disabled = false;
+        return;
+      }
+      flash = message;
+      focusNext = true;
+      go('#/prices');
+    } catch (error) {
+      button.disabled = false;
+      const form = document.getElementById('item-form');
       if (form) showAlert(form, error.message);
     }
     return;

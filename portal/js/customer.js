@@ -1,5 +1,6 @@
 import * as store from './store.js';
 import { ID } from './demo-data.js';
+import { estimateHtml } from './quote-calc.js';
 import {
   alertBox, areaBlurb, badgeHtml, bindZoom, esc, filesHtml, formatDate, imgTag,
   kindFor, openZoom, parseHash, showAlert, statusMeta, stepBars, stepsFor, summaryHtml,
@@ -10,6 +11,7 @@ const fileBin = new Map();
 let focusNext = true;
 let renderSeq = 0;
 let flowCache = null;
+let pendingSubmitKey = '';
 
 function emptyDraft() {
   return { templateId: '', vehicleId: '', workType: '', values: {}, quantity: '', notes: '', unitNumber: '', details: '' };
@@ -111,6 +113,8 @@ function syncChrome(session) {
   const dash = document.getElementById('nav-dash');
   if (out) out.hidden = !session;
   if (dash) dash.hidden = !signedIn;
+  const quote = document.getElementById('nav-quote');
+  if (quote) quote.hidden = !signedIn;
 }
 
 async function render() {
@@ -254,12 +258,14 @@ async function dashboardView(session) {
   if (!org) {
     return page('My requests', `<h1>No organization yet</h1><p>Your sign-in isn’t tied to an organization. Ask It’s Time Graphics to send an invitation.</p>`);
   }
-  const areas = await store.listProductAreas(org.id, true);
+  const areas = (await store.listProductAreas(org.id, true)).filter((area) => !(area.type === 'other' && /estimate/i.test(area.name)));
   const requests = await store.listRequests();
-  const cards = areas.length ? `<div class="area-grid" id="area-list">${areas.map((area) => {
+  const estimateCard = `<article class="area-card"><h3>Get an estimate</h3><p>Tell us the job. Each line is materials and production. Estimated labor is listed at the end, and It’s Time Graphics reviews it before it becomes a price.</p><a class="btn p" href="quote/">Get an estimate</a></article>`;
+  const areaCards = areas.map((area) => {
     const kind = kindFor(area);
     return `<article class="area-card"><h3>${esc(area.name)}</h3><p>${esc(areaBlurb(area))}</p><a class="btn p" href="#/${kind}/${area.id}">Start a request</a></article>`;
-  }).join('')}</div>` : '<p>No services are set up yet. Ask It’s Time Graphics to add one.</p>';
+  }).join('');
+  const cards = `<div class="area-grid" id="area-list">${estimateCard}${areaCards}</div>`;
   const list = requests.length ? `<div class="req-list" id="request-list">${requests.map((row) => {
     const detail = [row.template_name || row.vehicle_label || row.work_type, formatDate(row.created_at)].filter(Boolean).join(' · ');
     return `<a class="req" href="#/request/${row.id}" data-status="${esc(statusMeta(row).key)}"><span><span class="req-ref">${esc(row.reference)}</span><span class="req-sub">${esc(row.area_name)}${detail ? ` · ${esc(detail)}` : ''}</span></span>${badgeHtml(row)}</a>`;
@@ -664,7 +670,14 @@ async function finishRequest(kind, areaId, draft) {
     payload.template_id = null;
     payload.vehicle_id = null;
   }
-  return store.createRequest(payload);
+  if (!pendingSubmitKey) {
+    pendingSubmitKey = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
+  }
+  payload.client_key = pendingSubmitKey;
+  return store.createRequest(payload).then((created) => {
+    pendingSubmitKey = '';
+    return created;
+  });
 }
 
 async function onClick(event) {
@@ -798,6 +811,7 @@ async function requestView(id, isNew) {
     ${proof}
     <h2>What you sent</h2>
     ${summaryHtml(bundle)}
+    ${bundle.quote ? estimateHtml(bundle.quote) : ''}
     <h2>Files</h2>
     ${filesHtml(bundle.files)}
     <h2>Activity</h2>
