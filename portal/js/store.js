@@ -132,6 +132,7 @@ function customerPriceBook(data, tier) {
   };
 }
 
+// Numeric caps here match public.sanitize_quote() in portal/supabase/schema.sql.
 function sanitizeQuote(quote) {
   const src = quote && typeof quote === 'object' ? quote : null;
   if (!src || !Array.isArray(src.lines) || !src.lines.length) throw new Error('Add at least one line to the estimate.');

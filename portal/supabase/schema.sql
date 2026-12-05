@@ -706,6 +706,104 @@ begin
 end;
 $$;
 
+-- Same numeric clamps as sanitizeQuote() in portal/js/store.js.
+-- Missing, non-numeric, or negative values become 0.
+-- Line amounts and the labor rate stop at 1,000,000.
+-- material_total, labor_total, and total stop at 10,000,000.
+-- Labor hours stop at 1,000.
+-- A customer cannot store verified=true. Staff can.
+create or replace function public.clamp_quote_number(raw jsonb, max_value numeric)
+returns numeric
+language plpgsql
+immutable
+as $$
+declare
+  n numeric;
+begin
+  if raw is null or jsonb_typeof(raw) <> 'number' then
+    return 0;
+  end if;
+  begin
+    n := (raw #>> '{}')::numeric;
+  exception when others then
+    return 0;
+  end;
+  if n = 'NaN'::numeric or n < 0 then
+    return 0;
+  end if;
+  if n > max_value then
+    n := max_value;
+  end if;
+  return round(n, 2);
+end;
+$$;
+
+create or replace function public.sanitize_quote(payload jsonb)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  result jsonb;
+  line jsonb;
+  row jsonb;
+  lines jsonb := '[]'::jsonb;
+  labor jsonb := '[]'::jsonb;
+  n integer := 0;
+begin
+  if payload is null or jsonb_typeof(payload) <> 'object' then
+    return null;
+  end if;
+  if jsonb_typeof(payload->'lines') = 'array' then
+    for line in select value from jsonb_array_elements(payload->'lines')
+    loop
+      exit when n >= 30;
+      n := n + 1;
+      if jsonb_typeof(line) <> 'object' then
+        continue;
+      end if;
+      lines := lines || jsonb_build_array(
+        line || jsonb_build_object(
+          'material', public.clamp_quote_number(line->'material', 1000000)
+        )
+      );
+    end loop;
+  end if;
+  n := 0;
+  if jsonb_typeof(payload->'labor') = 'array' then
+    for row in select value from jsonb_array_elements(payload->'labor')
+    loop
+      exit when n >= 80;
+      n := n + 1;
+      if jsonb_typeof(row) <> 'object' then
+        continue;
+      end if;
+      labor := labor || jsonb_build_array(
+        row || jsonb_build_object(
+          'hours', public.clamp_quote_number(row->'hours', 1000),
+          'amount', public.clamp_quote_number(row->'amount', 1000000)
+        )
+      );
+    end loop;
+  end if;
+  result := payload || jsonb_build_object(
+    'lines', lines,
+    'labor', labor,
+    'material_total', public.clamp_quote_number(payload->'material_total', 10000000),
+    'labor_total', public.clamp_quote_number(payload->'labor_total', 10000000),
+    'total', public.clamp_quote_number(payload->'total', 10000000),
+    'labor_rate', public.clamp_quote_number(payload->'labor_rate', 1000000)
+  );
+  if coalesce(public.is_admin(), false)
+     and jsonb_typeof(result->'verified') = 'boolean' then
+    return result;
+  end if;
+  return result || jsonb_build_object('verified', false);
+end;
+$$;
+
 -- Attach an estimate only to a request the caller submitted, or any request
 -- when the caller is staff. The only editable status in this portal is
 -- awaiting (the submitted state, before a proof). There is no draft status.
@@ -724,6 +822,10 @@ begin
     raise exception 'Sign in first';
   end if;
   if payload is null or jsonb_typeof(payload) <> 'object' then
+    raise exception 'Add an estimate first';
+  end if;
+  payload := public.sanitize_quote(payload);
+  if payload is null then
     raise exception 'Add an estimate first';
   end if;
   select * into r from public.requests where id = req_id;
@@ -759,6 +861,12 @@ as $$
 begin
   if new.quote is not distinct from old.quote then
     return new;
+  end if;
+  if new.quote is not null then
+    if jsonb_typeof(new.quote) <> 'object' then
+      raise exception 'Add an estimate first';
+    end if;
+    new.quote := public.sanitize_quote(new.quote);
   end if;
   if auth.uid() is null then
     return new;
@@ -1010,7 +1118,7 @@ begin
     if jsonb_typeof(payload) <> 'object' then
       raise exception 'Add an estimate first';
     end if;
-    payload := payload || jsonb_build_object('verified', false, 'customer_submitted', true);
+    payload := public.sanitize_quote(payload);
   end if;
   insert into public.requests (
     organization_id, product_area_id, template_id, vehicle_id, work_type,
@@ -1056,6 +1164,8 @@ revoke all on function public.attach_estimate(uuid, jsonb) from public, anon;
 revoke all on function public.guard_estimate_update() from public, anon, authenticated;
 revoke all on function public.replace_price_list(jsonb, jsonb) from public, anon;
 revoke all on function public.submit_request(uuid, text, jsonb, integer, text, jsonb, uuid, uuid, text, text) from public, anon;
+revoke all on function public.clamp_quote_number(jsonb, numeric) from public, anon, authenticated;
+revoke all on function public.sanitize_quote(jsonb) from public, anon, authenticated;
 grant execute on function public.my_price_book() to authenticated;
 grant execute on function public.attach_estimate(uuid, jsonb) to authenticated;
 grant execute on function public.replace_price_list(jsonb, jsonb) to authenticated;
