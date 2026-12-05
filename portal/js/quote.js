@@ -527,7 +527,9 @@ function sizeFields(profile, draft) {
   }
   let extra = '';
   if (profile === 'sign') {
-    extra = field('holeCount', 'Grommets or holes, total for this line', numberInput('holeCount', draft.holeCount, 'inputmode="numeric" min="0" max="10000" step="1"'), 'Enter the total, or 0 if you don’t need any. Pole pockets replace grommets, so a pole-pocket edge does not add them.');
+    if (addonChoices(book.items, 'grommet').length === 1) {
+      extra = field('holeCount', 'Grommets or holes, total for this line', numberInput('holeCount', draft.holeCount, 'inputmode="numeric" min="0" max="10000" step="1"'), 'Enter the total, or 0 if you don’t need any. Pole pockets replace grommets, so a pole-pocket edge does not add them.');
+    }
     if (draft.stakeType) {
       const stake = (book.items || []).find((item) => item.id === draft.stakeType);
       extra += field('stakeQty', `How many ${esc(stake ? stake.name : 'stakes')}?`, numberInput('stakeQty', draft.stakeQty, 'inputmode="numeric" min="1" max="10000" step="1" required'), 'Total for this line, not per sign.');
@@ -684,10 +686,15 @@ async function onSubmit(event) {
         return;
       }
       const quote = publicEstimate(state.lines, book);
+      if (!state.submitKey) {
+        state.submitKey = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
+        saveState();
+      }
       const saved = await store.submitEstimate({
         notes: form.elements.notes.value,
         quote,
         request_id: requestId,
+        client_key: requestId ? '' : state.submitKey,
       });
       clearDraft();
       location.href = `../#/request/${saved.id}?new=1`;

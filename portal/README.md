@@ -178,7 +178,7 @@ JSON:
 }
 ```
 
-Optional staff-only keys are `supplier_cost` on an item and `material_margin` on the JSON object. Leave them out unless you want them stored. They are not sent to customers.
+`supplier_cost` is staff only and is not sent to customers. `material_margin` is optional on the paste. The estimate uses it, and `my_price_book()` returns it, because the owner approved the calculator data as public. Customers do not see a margin field.
 
 Vehicle numbers need one row per height and material. The variant is the height, a space, a vertical bar, a space, then the material. Striping variants are `Solid-color cut vinyl`, `Print — standard vehicle vinyl`, and `Print — premium cast`. Apparel uses garment rows (profile `garment`) and `DTF transfer` rows whose variant is the size band (`Up to 4 inches`, `Up to 8 inches`, `Up to 12 inches`, `Over 12 inches`). Sign finishes, edges, stakes, and hardware are `addon` rows. The variant on those is `finish`, `shape`, `edge`, `stake`, `grommet`, or `hardware`.
 

@@ -195,16 +195,24 @@ export function familyKey(item) {
   return [item.labor_profile || '', item.group_name || '', item.name || ''].join('\u001f');
 }
 
-export function priceKind(item) {
-  const profile = item.labor_profile || 'item';
-  return profile === 'addon' ? `addon:${item.variant || ''}` : profile;
+// Active duplicate key. The same three fields are used in
+// replace_price_list() in portal/supabase/schema.sql:
+// labor_profile, name, variant.
+// Variant tells sizes of one service apart (number heights, transfer bands).
+// Two active rows with the same three fields are rejected, in any group.
+export function duplicateActiveKey(item) {
+  return [
+    item.labor_profile || 'item',
+    item.name || '',
+    item.variant || '',
+  ].join('\u001f');
 }
 
 export function duplicateActiveItem(items) {
   const seen = new Map();
   for (const item of items || []) {
     if (!item || item.active === false) continue;
-    const key = [priceKind(item), item.name || '', item.variant || ''].join('\u001f');
+    const key = duplicateActiveKey(item);
     if (seen.has(key)) return item;
     seen.set(key, item.id || key);
   }
@@ -616,50 +624,60 @@ function installRaw(profile, unit, measure, qty, rules) {
   return qty * (Number(hours.per_item) || 0);
 }
 
+function pricedAddon(items, id) {
+  const row = rowById(items, id);
+  if (!row || row.labor_profile !== 'addon') return null;
+  if (row.tbd || unitPrice(row) == null) return null;
+  return row;
+}
+
 function signExtras(draft, items, qty) {
   const notes = [];
   let amount = 0;
   const bits = [];
-  const edge = rowById(items, draft.edge);
+  const edge = pricedAddon(items, draft.edge);
   const pole = polePocketRow(edge);
-  const add = (label, id, count) => {
-    if (!id) return null;
+  // Unpriced or hidden add-ons are not offered. A leftover id is skipped
+  // so it cannot block the estimate.
+  const add = (id, count) => {
+    const row = pricedAddon(items, id);
+    if (!row) return null;
     const n = countValue(count);
-    if (!n) return `${label} needs a quantity from 1 to 10,000.`;
-    const row = rowById(items, id);
-    if (!row || row.labor_profile !== 'addon') return `${label} is not on the price list.`;
-    const each = unitPrice(row);
-    if (each == null) return `${label}: ${TBD}.`;
-    const part = roundMoney(each * n);
+    if (!n) return 'Enter a quantity from 1 to 10,000 for each add-on you chose.';
+    const part = roundMoney(unitPrice(row) * n);
     amount = roundMoney(amount + part);
     bits.push(`${row.name} × ${n}`);
     return null;
   };
   const checks = [
-    add('The finish', draft.finish, qty),
-    add('The shape', draft.shape, qty),
-    add('The edge', draft.edge, qty),
-    add('Stakes', draft.stakeType, draft.stakeQty),
-    add('Accessory 1', draft.accessory1, draft.accessoryQty1),
-    add('Accessory 2', draft.accessory2, draft.accessoryQty2),
-    add('Accessory 3', draft.accessory3, draft.accessoryQty3),
+    add(draft.finish, qty),
+    add(draft.shape, qty),
+    add(draft.edge, qty),
+    add(draft.stakeType, draft.stakeQty),
+    add(draft.accessory1, draft.accessoryQty1),
+    add(draft.accessory2, draft.accessoryQty2),
+    add(draft.accessory3, draft.accessoryQty3),
   ];
+  const chosenError = checks.find(Boolean);
+  if (chosenError) return { error: chosenError };
   const holes = Number(draft.holeCount);
-  if (String(draft.holeCount || '').trim() !== '' && (!Number.isFinite(holes) || holes < 0 || holes > MAX_COUNT)) {
-    checks.push('Enter the grommet count from 0 to 10,000.');
-  } else if (holes > 0) {
+  const holeText = String(draft.holeCount || '').trim();
+  if (holeText !== '' && holeText !== '0' && (!Number.isFinite(holes) || holes < 0 || holes > MAX_COUNT)) {
+    return { error: 'Enter the grommet count from 0 to 10,000.' };
+  }
+  if (holes > 0) {
     if (pole) {
       notes.push('Pole pockets replace hems and grommets, so grommets are not added.');
     } else {
-      const grommets = (items || []).filter((item) => item && item.active !== false && item.labor_profile === 'addon' && item.variant === 'grommet' && unitPrice(item) != null);
-      if (grommets.length !== 1) checks.push(`Grommets: ${TBD}.`);
-      else checks.push(add('Grommets', grommets[0].id, holes));
+      const grommets = (items || []).filter((item) => pricedAddon(items, item.id) && item.variant === 'grommet');
+      if (grommets.length === 1) {
+        const grommetError = add(grommets[0].id, holes);
+        if (grommetError) return { error: grommetError };
+      }
     }
   }
   if (pole) notes.push('This edge is a pole pocket, so it replaces hems. The hem is not charged as well.');
-  const error = checks.find(Boolean);
-  if (error) return { error };
-  if (draft.stakeType) notes.push('Stakes are hardware. Installation is estimated separately.');
+  if (draft.stakeType && pricedAddon(items, draft.stakeType)) notes.push('Stakes are hardware. Installation is estimated separately.');
   return { amount, notes, detail: bits.join('. ') };
 }
 

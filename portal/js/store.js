@@ -148,6 +148,7 @@ function sanitizeQuote(quote) {
   return {
     example: !!src.example,
     customer_submitted: true,
+    verified: false,
     disclaimer: text(src.disclaimer, 400) || 'Estimate only. Subject to review by It’s Time Graphics.',
     selections: (Array.isArray(src.selections) ? src.selections : []).slice(0, 30).map((row) => {
       const selection = {};
@@ -669,9 +670,15 @@ function createDemoBackend(storage) {
       files.forEach((file) => {
         if (file.size > FILE_LIMIT) throw new Error('Each file needs to be 25 MB or smaller.');
       });
+      const clientKey = clean(input.client_key, 80);
+      if (clientKey) {
+        const existing = data.requests.find((item) => item.submitted_by === current.id && item.client_key === clientKey);
+        if (existing) return packDetail(data, existing, current);
+      }
       const now = new Date().toISOString();
       const row = {
         id: newId(),
+        client_key: clientKey || null,
         organization_id: current.organization_id,
         product_area_id: area.id,
         template_id: template ? template.id : null,
@@ -686,7 +693,9 @@ function createDemoBackend(storage) {
         created_at: now,
         updated_at: now,
         submitted_by: current.id,
-        quote: input.quote || null,
+        quote: input.quote && typeof input.quote === 'object'
+          ? { ...input.quote, verified: false, customer_submitted: true }
+          : (input.quote || null),
       };
       data.requests.push(row);
       files.forEach((file) => {
@@ -702,7 +711,7 @@ function createDemoBackend(storage) {
         id: newId(),
         request_id: row.id,
         event_type: 'submitted',
-        message: 'Request submitted.',
+        message: clean(input.event_message, 500) || 'Request submitted.',
         actor_email: current.email,
         audience: 'shared',
         created_at: now,
@@ -836,6 +845,8 @@ function createDemoBackend(storage) {
         values: { details: 'Estimate sent from the quote calculator.' },
         notes: input.notes,
         quote,
+        client_key: input.client_key,
+        event_message: 'Estimate submitted for review.',
       });
     },
 
@@ -1440,39 +1451,33 @@ async function createLiveBackend() {
       files.forEach((file) => {
         if (file.size > FILE_LIMIT) throw new Error('Each file needs to be 25 MB or smaller.');
       });
-      const payload = {
-        organization_id: current.organization_id,
-        product_area_id: input.product_area_id,
+      const quote = input.quote && typeof input.quote === 'object'
+        ? { ...input.quote, verified: false, customer_submitted: true }
+        : null;
+      const { data: requestId, error } = await supabase.rpc('submit_request', {
+        area_id: input.product_area_id,
+        work_type: clean(input.work_type, 80),
+        vals: input.values || {},
+        qty: input.quantity == null || input.quantity === '' ? null : Number(input.quantity),
+        note: clean(input.notes, 4000),
+        quote_payload: quote,
         template_id: input.template_id || null,
         vehicle_id: input.vehicle_id || null,
-        work_type: clean(input.work_type, 80),
-        values: input.values || {},
-        quantity: input.quantity == null || input.quantity === '' ? null : Number(input.quantity),
-        notes: clean(input.notes, 4000),
-        status: 'awaiting',
-        correction_requested: false,
-      };
-      const { data, error } = await supabase.from('requests').insert(payload).select().single();
-      if (error) throw fail(error);
-      const { error: eventError } = await supabase.from('request_events').insert({
-        request_id: data.id,
-        event_type: 'submitted',
-        message: 'Request submitted.',
-        actor_email: current.email,
-        audience: 'shared',
+        client_key: clean(input.client_key, 80),
+        event_message: clean(input.event_message, 500) || 'Request submitted.',
       });
-      if (eventError) throw fail(eventError);
+      if (error) throw fail(error);
       for (const file of files) {
-        const path = `${current.organization_id}/${data.id}/${Date.now()}-${safeName(file.name)}`;
+        const path = `${current.organization_id}/${requestId}/${Date.now()}-${safeName(file.name)}`;
         await uploadStorage('uploads', path, file);
         const { error: fileError } = await supabase.from('request_files').insert({
-          request_id: data.id,
+          request_id: requestId,
           file_name: clean(file.name, 180) || 'file',
           storage_path: path,
         });
         if (fileError) throw fail(fileError);
       }
-      return this.getRequest(data.id);
+      return this.getRequest(requestId);
     },
 
     async uploadProof(requestId, file, options) {
@@ -1720,27 +1725,15 @@ async function createLiveBackend() {
       const areas = await this.listProductAreas(current.organization_id, true);
       const area = areas.find((item) => item.type === 'other' && /estimate/i.test(item.name)) || areas.find((item) => item.type === 'other');
       if (!area) throw new Error('Ask It’s Time Graphics to add an Estimates product area (type Other) on your account.');
-      const payload = {
-        organization_id: current.organization_id,
+      return this.createRequest({
         product_area_id: area.id,
         work_type: 'Estimate',
         values: { details: 'Estimate sent from the quote calculator.' },
         notes: clean(input.notes, 4000),
         quote,
-        status: 'awaiting',
-        correction_requested: false,
-      };
-      const { data, error } = await supabase.from('requests').insert(payload).select().single();
-      if (error) throw fail(error);
-      const { error: eventError } = await supabase.from('request_events').insert({
-        request_id: data.id,
-        event_type: 'submitted',
-        message: 'Estimate submitted for review.',
-        actor_email: current.email,
-        audience: 'shared',
+        client_key: input.client_key,
+        event_message: 'Estimate submitted for review.',
       });
-      if (eventError) throw fail(eventError);
-      return this.getRequest(data.id);
     },
   };
 }

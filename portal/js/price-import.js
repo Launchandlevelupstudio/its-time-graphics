@@ -27,24 +27,49 @@ function flag(value) {
   return true;
 }
 
-function splitCsvLine(line) {
-  const out = [];
+// RFC 4180: commas, quotes, and newlines live inside a quoted field.
+// A quote inside a quoted field is written as two quotes.
+function parseCsvRecords(text) {
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  const records = [];
+  let row = [];
   let cur = '';
   let quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
     if (ch === '"') {
-      if (quoted && line[i + 1] === '"') {
-        cur += '"';
-        i += 1;
-      } else quoted = !quoted;
-    } else if (ch === ',' && !quoted) {
-      out.push(cur.trim());
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(cur);
       cur = '';
-    } else cur += ch;
+    } else if (ch === '\n' || (ch === '\r' && src[i + 1] !== '\n')) {
+      row.push(cur);
+      records.push(row);
+      row = [];
+      cur = '';
+    } else if (ch !== '\r') {
+      cur += ch;
+    }
   }
-  out.push(cur.trim());
-  return out;
+  if (quoted) throw new Error('A quoted field was left open. Close it with a quote.');
+  if (cur.length || row.length) {
+    row.push(cur);
+    records.push(row);
+  }
+  return records.filter((record) => record.some((cell) => String(cell).trim() !== ''));
 }
 
 function rowFrom(raw, index) {
@@ -72,11 +97,10 @@ function rowFrom(raw, index) {
 }
 
 function parseCsv(text) {
-  const lines = String(text || '').split(/\r?\n/).filter((line) => line.trim());
-  if (lines.length < 2) throw new Error('The CSV needs a header row and at least one service.');
-  const header = splitCsvLine(lines[0]).map((cell) => cell.toLowerCase());
-  const items = lines.slice(1).map((line, index) => {
-    const cells = splitCsvLine(line);
+  const records = parseCsvRecords(text);
+  if (records.length < 2) throw new Error('The CSV needs a header row and at least one service.');
+  const header = records[0].map((cell) => String(cell).trim().toLowerCase());
+  const items = records.slice(1).map((cells, index) => {
     const raw = {};
     header.forEach((key, cell) => {
       raw[key] = cells[cell];

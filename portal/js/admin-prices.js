@@ -48,7 +48,7 @@ function rulesForm(rules, margin) {
     <div class="rule-grid">${installFields}</div>
     <label for="material-margin">Material margin <span class="req-mark">(0.40 means 40%)</span></label>
     <input id="material-margin" name="material_margin" type="number" min="0" max="0.99" step="0.01" value="${esc(margin)}">
-    <p class="help">Special-order material, an entered blank garment, and an entered transfer cost use cost ÷ (1 − margin). 0.40 is cost ÷ 0.60. The source uses that same margin for an entered blank garment on retail and wholesale. Customers do not see this field. They do see the price it produces.</p>
+    <p class="help">Special-order material, an entered blank garment, and an entered transfer cost use cost ÷ (1 − margin). 0.40 is cost ÷ 0.60. The source uses that same margin for an entered blank garment on retail and wholesale. This field stays on the staff screen. The price book call includes the margin, and the estimate uses it.</p>
   </details>`;
 }
 

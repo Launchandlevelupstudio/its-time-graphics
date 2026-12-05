@@ -11,6 +11,7 @@ const fileBin = new Map();
 let focusNext = true;
 let renderSeq = 0;
 let flowCache = null;
+let pendingSubmitKey = '';
 
 function emptyDraft() {
   return { templateId: '', vehicleId: '', workType: '', values: {}, quantity: '', notes: '', unitNumber: '', details: '' };
@@ -669,7 +670,14 @@ async function finishRequest(kind, areaId, draft) {
     payload.template_id = null;
     payload.vehicle_id = null;
   }
-  return store.createRequest(payload);
+  if (!pendingSubmitKey) {
+    pendingSubmitKey = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
+  }
+  payload.client_key = pendingSubmitKey;
+  return store.createRequest(payload).then((created) => {
+    pendingSubmitKey = '';
+    return created;
+  });
 }
 
 async function onClick(event) {

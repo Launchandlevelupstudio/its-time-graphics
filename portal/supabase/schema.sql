@@ -584,7 +584,9 @@ create policy portal_staff_update on storage.objects
 -- Customers do not read price_items or pricing_settings.
 -- They call my_price_book(), which returns one unit price for their
 -- organization's tier, plus the labor rate and hour rules.
--- supplier_cost and material_margin stay on the staff side.
+-- supplier_cost stays on the staff side.
+-- material_margin is returned by my_price_book(). The owner approved
+-- the calculator data, including that margin, as public.
 -- ---------------------------------------------------------------------------
 
 do $$ begin
@@ -597,6 +599,10 @@ alter table public.organizations
   add constraint organizations_price_tier_chk check (price_tier in ('retail', 'wholesale'));
 
 alter table public.requests add column if not exists quote jsonb;
+alter table public.requests add column if not exists client_key text;
+create unique index if not exists requests_submitter_client_key_idx
+  on public.requests (submitted_by, client_key)
+  where client_key is not null and client_key <> '';
 
 create table if not exists public.price_items (
   id uuid primary key default gen_random_uuid(),
@@ -801,6 +807,33 @@ begin
   if items is null or jsonb_typeof(items) <> 'array' or jsonb_array_length(items) = 0 then
     raise exception 'The price list needs at least one service';
   end if;
+  if settings is not null and jsonb_typeof(settings) <> 'object' then
+    raise exception 'Hour rules need to be an object';
+  end if;
+  -- Check labor settings before any delete, so a bad rate cannot clear the list.
+  if settings is not null then
+    has_rate := settings ? 'labor_rate';
+    has_rules := settings ? 'labor_rules';
+    has_margin := settings ? 'material_margin';
+    if has_rate then
+      rate := (settings->>'labor_rate')::numeric;
+      if rate is null or rate < 0 then
+        raise exception 'Enter a labor rate';
+      end if;
+    end if;
+    if has_rules then
+      if jsonb_typeof(settings->'labor_rules') <> 'object' then
+        raise exception 'Hour rules need to be an object';
+      end if;
+      rules := settings->'labor_rules';
+    end if;
+    if has_margin and jsonb_typeof(settings->'material_margin') <> 'null' then
+      margin := (settings->>'material_margin')::numeric;
+      if margin is null or margin < 0 or margin >= 1 then
+        raise exception 'Enter the margin as a fraction under 1, such as 0.40';
+      end if;
+    end if;
+  end if;
 
   drop table if exists pg_temp.new_price_items;
   create temporary table pg_temp.new_price_items (
@@ -859,6 +892,8 @@ begin
     raise exception 'Check each service for a name, unit, and prices';
   end if;
 
+  -- Same active duplicate key as duplicateActiveKey() in portal/js/quote-calc.js:
+  -- labor_profile, name, variant. Active rows only.
   if exists (
     select 1
     from pg_temp.new_price_items
@@ -880,35 +915,17 @@ begin
   from pg_temp.new_price_items;
   get diagnostics inserted = row_count;
 
-  if settings is not null and jsonb_typeof(settings) = 'object' then
-    has_rate := settings ? 'labor_rate';
-    has_rules := settings ? 'labor_rules';
-    has_margin := settings ? 'material_margin';
-    if has_rate then
-      rate := (settings->>'labor_rate')::numeric;
-      if rate is null or rate < 0 then
-        raise exception 'Enter a labor rate';
-      end if;
-    end if;
-    if has_rules then
-      if jsonb_typeof(settings->'labor_rules') <> 'object' then
-        raise exception 'Hour rules need to be an object';
-      end if;
-      rules := settings->'labor_rules';
-    end if;
-    if has_margin and jsonb_typeof(settings->'material_margin') <> 'null' then
-      margin := (settings->>'material_margin')::numeric;
-      if margin is null or margin < 0 or margin >= 1 then
-        raise exception 'Enter the margin as a fraction under 1, such as 0.40';
-      end if;
-    end if;
+  if settings is not null then
+    -- Fields that were not supplied keep the saved values. A missing labor
+    -- rate must not become 0, and a missing margin must not become null.
     insert into public.pricing_settings as saved (id, labor_rate, labor_rules, material_margin)
-    values (
+    select
       1,
-      coalesce(rate, 0),
-      coalesce(rules, '{}'::jsonb),
-      case when has_margin then margin else null end
-    )
+      case when has_rate then rate else coalesce(old.labor_rate, 0) end,
+      case when has_rules then rules else coalesce(old.labor_rules, '{}'::jsonb) end,
+      case when has_margin then margin else old.material_margin end
+    from (select 1) as seed
+    left join public.pricing_settings as old on old.id = 1
     on conflict (id) do update set
       labor_rate = case when has_rate then excluded.labor_rate else saved.labor_rate end,
       labor_rules = case when has_rules then excluded.labor_rules else saved.labor_rules end,
@@ -920,13 +937,129 @@ begin
 end;
 $$;
 
+-- Inserts a request and its submitted event in one transaction.
+-- A repeat call with the same client_key from the same person returns the
+-- request already stored, so a retry does not create a second one.
+-- Auth matches the customer insert policy: own organization, awaiting,
+-- and the product area, template, and vehicle must belong to that account.
+create or replace function public.submit_request(
+  area_id uuid,
+  work_type text,
+  vals jsonb,
+  qty integer,
+  note text,
+  quote_payload jsonb,
+  template_id uuid,
+  vehicle_id uuid,
+  client_key text,
+  event_message text
+) returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  existing uuid;
+  new_id uuid;
+  org uuid;
+  key text;
+  payload jsonb;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in first';
+  end if;
+  if public.is_admin() then
+    raise exception 'Use a customer sign-in to send a request';
+  end if;
+  org := public.my_org();
+  if org is null then
+    raise exception 'Not allowed';
+  end if;
+  if not exists (
+    select 1 from public.product_areas
+    where id = area_id and organization_id = org
+  ) then
+    raise exception 'That product area is not on your account';
+  end if;
+  if template_id is not null and not exists (
+    select 1 from public.templates t
+    join public.product_areas a on a.id = t.product_area_id
+    where t.id = template_id and a.organization_id = org
+  ) then
+    raise exception 'That template is not on your account';
+  end if;
+  if vehicle_id is not null and not exists (
+    select 1 from public.vehicles
+    where id = vehicle_id and organization_id = org
+  ) then
+    raise exception 'That vehicle is not on your account';
+  end if;
+  key := left(btrim(coalesce(client_key, '')), 80);
+  if key <> '' then
+    select r.id into existing
+    from public.requests r
+    where r.submitted_by = auth.uid() and r.client_key = key;
+    if existing is not null then
+      return existing;
+    end if;
+  else
+    key := null;
+  end if;
+  payload := quote_payload;
+  if payload is not null then
+    if jsonb_typeof(payload) <> 'object' then
+      raise exception 'Add an estimate first';
+    end if;
+    payload := payload || jsonb_build_object('verified', false, 'customer_submitted', true);
+  end if;
+  insert into public.requests (
+    organization_id, product_area_id, template_id, vehicle_id, work_type,
+    values, quantity, notes, status, correction_requested, quote, client_key
+  ) values (
+    org,
+    area_id,
+    template_id,
+    vehicle_id,
+    left(btrim(coalesce(work_type, '')), 80),
+    coalesce(vals, '{}'::jsonb),
+    qty,
+    left(coalesce(note, ''), 4000),
+    'awaiting',
+    false,
+    payload,
+    key
+  )
+  returning id into new_id;
+  insert into public.request_events (request_id, event_type, message, actor_email, audience)
+  values (
+    new_id,
+    'submitted',
+    left(coalesce(nullif(btrim(event_message), ''), 'Request submitted.'), 500),
+    auth.jwt() ->> 'email',
+    'shared'
+  );
+  return new_id;
+exception
+  when unique_violation then
+    select r.id into existing
+    from public.requests r
+    where r.submitted_by = auth.uid() and r.client_key = key;
+    if existing is not null then
+      return existing;
+    end if;
+    raise;
+end;
+$$;
+
 revoke all on function public.my_price_book() from public, anon;
 revoke all on function public.attach_estimate(uuid, jsonb) from public, anon;
 revoke all on function public.guard_estimate_update() from public, anon, authenticated;
 revoke all on function public.replace_price_list(jsonb, jsonb) from public, anon;
+revoke all on function public.submit_request(uuid, text, jsonb, integer, text, jsonb, uuid, uuid, text, text) from public, anon;
 grant execute on function public.my_price_book() to authenticated;
 grant execute on function public.attach_estimate(uuid, jsonb) to authenticated;
 grant execute on function public.replace_price_list(jsonb, jsonb) to authenticated;
+grant execute on function public.submit_request(uuid, text, jsonb, integer, text, jsonb, uuid, uuid, text, text) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- EXAMPLE DATA
