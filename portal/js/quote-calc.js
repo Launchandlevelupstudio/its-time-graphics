@@ -76,28 +76,41 @@ export const SIDES = [
 
 const HIDDEN_PROFILES = new Set(['addon', 'garment', 'transfer']);
 
+// Written labor rules from the owner’s calculator.
+// Design: basic 0.5 h, custom 1.5 h, complex 3 h, once per line.
+// Extra weeding: moderate 0.125 h/piece, detailed 0.25 h/piece, rounded to quarter hours.
+// Labor rate is $75/hour and lives on pricing settings, not in this object.
+// Number application dollars (5, 5, 5, 10, 10) are recorded only. The function
+// that applied them was cut off, so estimates do not add them.
+// Installation hour formulas were not in the source. Those hours stay 0
+// unless someone later types a real rule. Floor graphics name a $500 retail
+// flat install. Pressing is $6 retail / $5 trade per location, not an hour rate.
 export function defaultLaborRules() {
   return {
     round_to: 0.25,
     design_hours: { ready: 0, basic: 0.5, custom: 1.5, complex: 3 },
     weeding_hours_per_piece: { simple: 0, moderate: 0.125, detailed: 0.25 },
-    numbers_hours_per_piece: {
-      '2–3 inches': 0.25,
-      '4 inches': 0.25,
-      '5–6 inches': 0.5,
-      '7–8 inches': 0.5,
-      '9–10 inches': 1,
+    numbers_labor_dollars: {
+      '2–3 inches': 5,
+      '4 inches': 5,
+      '5–6 inches': 5,
+      '7–8 inches': 10,
+      '9–10 inches': 10,
     },
+    apply_numbers_labor: false,
+    press_flat: { retail: 6, wholesale: 5 },
+    wholesale_production_minimum: 50,
+    floor_install_flat: { retail: 500, wholesale: null },
     install_hours: {
-      striping_per_piece: 0.25,
-      apparel_per_location: 0.25,
-      per_sqft: 0.05,
-      per_item: 0.5,
-      per_vehicle: 1,
-      per_flat: 1,
-      partial_wrap: 4,
-      full_wrap: 8,
-      removal_per_sqft: 0.1,
+      striping_per_piece: 0,
+      apparel_per_location: 0,
+      per_sqft: 0,
+      per_item: 0,
+      per_vehicle: 0,
+      per_flat: 0,
+      partial_wrap: 0,
+      full_wrap: 0,
+      removal_per_sqft: 0,
     },
   };
 }
@@ -118,10 +131,27 @@ export function normalizeRules(raw) {
       base[bucket][key] = num(from[key], base[bucket][key]);
     });
   };
+  const copyNullable = (bucket, keys) => {
+    const from = src[bucket];
+    if (!from || typeof from !== 'object') return;
+    keys.forEach((key) => {
+      if (!Object.prototype.hasOwnProperty.call(from, key)) return;
+      if (from[key] == null || from[key] === '') {
+        base[bucket][key] = null;
+        return;
+      }
+      base[bucket][key] = num(from[key], base[bucket][key]);
+    });
+  };
   copy('design_hours', Object.keys(base.design_hours));
   copy('weeding_hours_per_piece', Object.keys(base.weeding_hours_per_piece));
-  copy('numbers_hours_per_piece', Object.keys(base.numbers_hours_per_piece));
+  copy('numbers_labor_dollars', Object.keys(base.numbers_labor_dollars));
+  copy('press_flat', Object.keys(base.press_flat));
+  copyNullable('floor_install_flat', Object.keys(base.floor_install_flat));
   copy('install_hours', Object.keys(base.install_hours));
+  base.wholesale_production_minimum = num(src.wholesale_production_minimum, base.wholesale_production_minimum);
+  // The number-labor function was truncated. Do not turn those dollars into a charge.
+  base.apply_numbers_labor = false;
   return base;
 }
 
@@ -165,7 +195,7 @@ export function catalogFrom(items) {
   const order = [];
   const groups = new Map();
   (items || []).forEach((item) => {
-    if (!item || item.active === false || HIDDEN_PROFILES.has(item.labor_profile)) return;
+    if (!item || item.active === false || item.tbd || HIDDEN_PROFILES.has(item.labor_profile)) return;
     if (!groups.has(item.group_name)) {
       groups.set(item.group_name, []);
       order.push(item.group_name);
@@ -194,7 +224,7 @@ export function findPrice(items, name, variant) {
 
 export function addonNames(items, kind) {
   return (items || [])
-    .filter((item) => item && item.active !== false && item.labor_profile === 'addon' && item.variant === kind)
+    .filter((item) => item && item.active !== false && !item.tbd && item.unit_price != null && item.labor_profile === 'addon' && item.variant === kind)
     .map((item) => item.name);
 }
 
@@ -217,7 +247,12 @@ function positiveInt(value, fallback) {
   return n;
 }
 
-function laborPart(code, label, rawHours, rules, rate) {
+function laborPart(code, label, rawHours, rules, rate, flatAmount) {
+  if (flatAmount != null) {
+    const amount = roundMoney(flatAmount);
+    if (!(amount > 0)) return null;
+    return { code, label, hours: 0, amount, flat: true };
+  }
   const hours = roundHours(rawHours, rules.round_to);
   if (hours <= 0) return null;
   return { code, label, hours, amount: roundMoney(hours * rate) };
@@ -231,14 +266,36 @@ function designPart(draft, rules, rate, stripe) {
   return laborPart('design', `Design — ${label}`, hours, rules, rate);
 }
 
-function sourceNote(source) {
-  if (source === 'special') {
-    return 'Special-order material. This line uses the in-stock price until It’s Time Graphics confirms the material.';
-  }
-  if (source === 'customer') {
-    return 'Customer-supplied material. It’s Time Graphics will confirm the production charge.';
-  }
-  return '';
+const TBD = 'TBD – needs price from owner';
+
+export function materialMargin(book) {
+  const raw = Number(book && book.material_margin);
+  if (!Number.isFinite(raw) || raw < 0 || raw >= 1) return null;
+  return raw;
+}
+
+function markedUp(cost, margin) {
+  return roundMoney(Number(cost) / (1 - margin));
+}
+
+function enteredMoney(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+
+function unitPrice(row) {
+  if (!row || row.tbd || row.unit_price == null || row.unit_price === '') return null;
+  const n = Number(row.unit_price);
+  return Number.isFinite(n) ? n : null;
+}
+
+function standardYardSign(draft) {
+  const w = inches(draft.width, draft.units);
+  const h = inches(draft.height, draft.units);
+  return (Math.abs(w - 18) < 0.05 && Math.abs(h - 24) < 0.05)
+    || (Math.abs(w - 24) < 0.05 && Math.abs(h - 18) < 0.05);
 }
 
 function fail(message) {
@@ -277,34 +334,55 @@ export function buildLine(draft, book) {
     const materialName = NUMBER_MATERIALS.includes(input.numberMaterial) ? input.numberMaterial : '';
     if (!height || !materialName) return fail('Choose the number height and material.');
     const row = findPrice(items, service.name, numberVariant(height, materialName));
-    if (!row) return fail('That number size is not on the price list yet.');
+    const each = unitPrice(row);
+    if (each == null) return fail(`${TBD}. That number size has no ${book && book.tier === 'wholesale' ? 'wholesale' : 'retail'} price in the source.`);
     const pieces = vehicles * locations;
-    material = roundMoney(Number(row.unit_price) * pieces);
+    material = roundMoney(each * pieces);
     qtyLabel = `${pieces} number location${pieces === 1 ? '' : 's'}`;
     detail = `${description}. Numbers ${tokens.join(', ')}. ${vehicles} vehicle${vehicles === 1 ? '' : 's'}, ${locations} location${locations === 1 ? '' : 's'} each. ${height}, ${materialName}.`;
-    const each = Number(rules.numbers_hours_per_piece[height]) || 0;
-    pushPart(laborPart('numbers', `Application — ${height}`, each * pieces, rules, laborRate));
+    notes.push(`${TBD}. Application labor for numbers was not added. The source lists 5, 5, 5, 10, and 10 beside the five heights, and the function that uses them was cut off.`);
   } else if (profile === 'striping') {
     const qty = positiveInt(input.quantity, 0);
     if (!qty) return fail('Enter how many strips or pieces.');
     const sqft = areaSqft(input, qty);
     if (!sqft) return fail('Enter the width and height of one strip.');
+    if (input.source === 'customer') {
+      return fail(`${TBD}. Customer-supplied material pricing was not in the source.`);
+    }
     const variant = stripeVariant(input.process, input.grade);
     const row = findPrice(items, service.name, variant);
-    if (!row) return fail('That striping option is not on the price list yet.');
-    material = roundMoney(Number(row.unit_price) * sqft);
+    const rateEach = unitPrice(row);
+    if (input.source !== 'special' && rateEach == null) {
+      return fail(`${TBD}. ${variant} has no price in the source. Only simple solid-color striping was priced.`);
+    }
+    material = rateEach == null ? 0 : roundMoney(rateEach * sqft);
+    if (input.source === 'special') {
+      const purchase = enteredMoney(input.materialCost);
+      const shipping = enteredMoney(input.materialShipping) || 0;
+      if (purchase == null) return fail(`${TBD}. Enter the special-order purchase cost. That price replaces the in-stock allowance and was not in the price table.`);
+      const margin = materialMargin(book);
+      if (margin == null) return fail(`${TBD}. The material margin is missing, so special-order pricing cannot run.`);
+      const landed = roundMoney(purchase + shipping);
+      material = markedUp(landed, margin);
+      notes.push(`Special-order price replaces the in-stock allowance with the landed cost ${money(landed)} at a ${Math.round(margin * 100)}% material margin (cost ÷ ${(1 - margin).toFixed(2)}). It does not guarantee the whole job’s profit margin.`);
+      if (String(input.materialNote || '').trim()) notes.push(String(input.materialNote).trim());
+    }
+    const minimum = Number(rules.wholesale_production_minimum) || 0;
+    if (book && book.tier === 'wholesale' && minimum > 0 && material < minimum) {
+      material = roundMoney(minimum);
+      notes.push(`Wholesale production minimum of ${money(minimum)} applied. The source states this for striping. No quantity discount is applied.`);
+    }
     qtyLabel = `${qty} piece${qty === 1 ? '' : 's'} · ${sqft.toFixed(2)} sq ft`;
     const weedKey = input.weeding || 'simple';
     const weedLabel = (WEEDING.find((rowItem) => rowItem[0] === weedKey) || ['', 'Weeding'])[1];
     detail = `${description}. ${variant}. ${weedLabel}. ${qtyLabel}.`;
-    const extra = sourceNote(input.source);
-    if (extra) notes.push(extra);
     if (input.mask === 'no') notes.push('No application mask requested.');
     pushPart(designPart(input, rules, laborRate, true));
     const per = Number(rules.weeding_hours_per_piece[weedKey]) || 0;
     pushPart(laborPart('weeding', `Extra weeding — ${weedLabel}`, per * qty, rules, laborRate));
     const installEach = Number(rules.install_hours.striping_per_piece) || 0;
-    pushPart(laborPart('install', 'Installation — striping', installEach * qty, rules, laborRate));
+    if (installEach > 0) pushPart(laborPart('install', 'Installation — striping', installEach * qty, rules, laborRate));
+    else notes.push(`Installation: ${TBD}. The source says striping installation is separate and does not give an hour formula.`);
   } else if (profile === 'apparel') {
     const qty = positiveInt(input.quantity, 0);
     if (!qty) return fail('Enter how many garments.');
@@ -317,26 +395,49 @@ export function buildLine(draft, book) {
     const widthIn = inches(input.width, input.units);
     const heightIn = inches(input.height, input.units);
     const band = transferBand(widthIn, heightIn);
-    const transfer = findPrice(items, 'DTF transfer', band);
-    if (!transfer) return fail('That design size is not on the price list yet.');
+    const margin = materialMargin(book);
     let garmentAmount = 0;
     if (input.garmentSource !== 'customer') {
-      const garment = findPrice(items, garmentName, '');
-      if (!garment) return fail('That garment is not on the price list yet.');
-      garmentAmount = roundMoney(Number(garment.unit_price) * qty);
+      const blank = enteredMoney(input.blankCost);
+      if (blank != null) {
+        if (margin == null) return fail(`${TBD}. The material margin is missing, so the blank cost cannot be priced.`);
+        garmentAmount = roundMoney(markedUp(blank, margin) * qty);
+        notes.push(`Garment price is the blank cost ÷ ${(1 - margin).toFixed(2)}.`);
+      } else {
+        const garment = findPrice(items, garmentName, '');
+        const garmentEach = unitPrice(garment);
+        if (garmentEach == null) {
+          return fail(`${TBD}. ${garmentName} has no ${book && book.tier === 'wholesale' ? 'wholesale' : 'retail'} list price. Enter the blank cost, or this line stays unpriced.`);
+        }
+        garmentAmount = roundMoney(garmentEach * qty);
+      }
     }
-    const transferAmount = roundMoney(Number(transfer.unit_price) * locations * qty);
+    const transferOrder = enteredMoney(input.transferCost);
+    let transferAmount = 0;
+    if (transferOrder != null) {
+      if (margin == null) return fail(`${TBD}. The material margin is missing, so the transfer order cannot be priced.`);
+      transferAmount = markedUp(transferOrder, margin);
+      notes.push(`Transfer price is the order cost, including shipping, ÷ ${(1 - margin).toFixed(2)}.`);
+      const pressEach = book && book.tier === 'wholesale'
+        ? Number(rules.press_flat && rules.press_flat.wholesale)
+        : Number(rules.press_flat && rules.press_flat.retail);
+      if (Number.isFinite(pressEach) && pressEach > 0) {
+        pushPart(laborPart('press', 'Press application', 0, rules, laborRate, pressEach * locations * qty));
+      }
+    } else {
+      const transfer = findPrice(items, 'DTF transfer', band);
+      const transferEach = unitPrice(transfer);
+      if (transferEach == null) {
+        return fail(`${TBD}. Size-based transfer prices were cut off. Enter the transfer order cost, including shipping, to price this line.`);
+      }
+      transferAmount = roundMoney(transferEach * locations * qty);
+    }
     material = roundMoney(garmentAmount + transferAmount);
     const who = input.garmentSource === 'customer' ? 'Customer supplies the garments' : 'It’s Time Graphics supplies the garments';
     qtyLabel = `${qty} garment${qty === 1 ? '' : 's'} · ${locations} location${locations === 1 ? '' : 's'}`;
     detail = `${description}. ${who}. ${garmentName}. Design ${band}. ${qtyLabel}.`;
     if (input.garmentSource === 'customer') notes.push('Garments are not included. The line is the transfer only.');
-    if (garmentName === 'Other garment' && input.garmentSource !== 'customer') {
-      notes.push('Other garments need a look from It’s Time Graphics. This line uses the placeholder on the price list.');
-    }
     pushPart(designPart(input, rules, laborRate, false));
-    const press = Number(rules.install_hours.apparel_per_location) || 0;
-    pushPart(laborPart('press', 'Pressing', press * locations * qty, rules, laborRate));
   } else if (profile === 'design') {
     const key = input.artwork || 'basic';
     if (key === 'ready') return fail('Choose the design level so we can estimate the time.');
@@ -355,17 +456,27 @@ export function buildLine(draft, book) {
     const sqft = areaSqft(input, qty);
     if (!sqft) return fail('Enter the width and height of the graphic to remove.');
     const row = findPrice(items, service.name, '') || service;
-    material = roundMoney(Number(row.unit_price) * sqft);
+    const each = unitPrice(row);
+    if (each == null) return fail(`${TBD}. Removal pricing was not in the source.`);
+    material = roundMoney(each * sqft);
     qtyLabel = `${sqft.toFixed(2)} sq ft`;
     detail = `${description}. ${qtyLabel}.`;
     const per = Number(rules.install_hours.removal_per_sqft) || 0;
-    pushPart(laborPart('removal', 'Removal', per * sqft, rules, laborRate));
+    if (per > 0) pushPart(laborPart('removal', 'Removal', per * sqft, rules, laborRate));
+    else notes.push(`Removal labor: ${TBD}. The source does not give a removal hour formula.`);
   } else {
     const qty = positiveInt(input.quantity, 0);
     if (!qty) return fail('Enter a quantity.');
+    if (profile === 'sign' && input.sides && input.sides !== 'single') {
+      return fail(`${TBD}. Double-sided pricing was not in the source.`);
+    }
+    if (service.name === 'Yard signs' && !standardYardSign(input)) {
+      return fail(`${TBD}. The listed yard-sign price is one 18 × 24 inch single-sided sign. Other sizes were not priced.`);
+    }
     const row = findPrice(items, service.name, '') || service;
+    const each = unitPrice(row);
+    if (each == null) return fail(`${TBD}. ${service.name} was cut off before a price was listed.`);
     const unit = row.unit || 'item';
-    const faces = profile === 'sign' && input.sides && input.sides !== 'single' ? 2 : 1;
     let measure = qty;
     if (unit === 'sqft' || profile === 'sign' && unit !== 'item' && unit !== 'flat' && unit !== 'vehicle') {
       const sqft = areaSqft(input, qty);
@@ -379,11 +490,7 @@ export function buildLine(draft, book) {
     } else {
       qtyLabel = `${qty}`;
     }
-    material = roundMoney(Number(row.unit_price) * measure * faces);
-    if (faces === 2) {
-      qtyLabel += ' · both sides';
-      notes.push('Double-sided counts both faces.');
-    }
+    material = roundMoney(each * measure);
     detail = `${description}. ${qtyLabel}.`;
     if (profile === 'sign') {
       const extras = signExtras(input, items, qty);
@@ -392,10 +499,17 @@ export function buildLine(draft, book) {
       extras.notes.forEach((note) => notes.push(note));
       if (extras.detail) detail += ` ${extras.detail}`;
     }
-    if (profile !== 'removal') pushPart(designPart(input, rules, laborRate, false));
-    const faceQty = profile === 'sign' ? qty * faces : qty;
-    const faceMeasure = unit === 'sqft' && profile === 'sign' ? measure * faces : measure;
-    pushPart(laborPart('install', 'Installation', installRaw(profile, unit, faceMeasure, faceQty, rules), rules, laborRate));
+    pushPart(designPart(input, rules, laborRate, false));
+    if (profile === 'floor') {
+      const flat = rules.floor_install_flat || {};
+      const amount = book && book.tier === 'wholesale' ? flat.wholesale : flat.retail;
+      if (amount == null || amount === '') notes.push(`Installation: ${TBD}. The source gives a $500 retail flat install for floor graphics and no trade amount.`);
+      else pushPart(laborPart('install', 'Installation — floor graphics', 0, rules, laborRate, amount));
+    } else {
+      const raw = installRaw(profile, unit, measure, qty, rules);
+      if (raw > 0) pushPart(laborPart('install', 'Installation', raw, rules, laborRate));
+      else notes.push(`Installation: ${TBD}. The source says installation is separate and does not give an hour formula.`);
+    }
   }
 
   if (service.note) notes.push(service.note);
@@ -435,8 +549,9 @@ function signExtras(draft, items, qty) {
     const n = Math.round(Number(count) || 0);
     if (n < 1) return `${label} needs a quantity.`;
     const row = (items || []).find((item) => item && item.active !== false && item.labor_profile === 'addon' && item.name === name);
-    if (!row) return `${label} is not on the price list yet.`;
-    const part = roundMoney(Number(row.unit_price) * n);
+    const each = unitPrice(row);
+    if (each == null) return `${label}: ${TBD}.`;
+    const part = roundMoney(each * n);
     amount = roundMoney(amount + part);
     bits.push(`${name} × ${n}`);
     return null;
@@ -463,12 +578,16 @@ export function summarize(lines, laborRate) {
   const laborLines = [];
   list.forEach((line) => {
     (line.labor || []).forEach((part) => {
-      if (!part || !(Number(part.hours) > 0)) return;
+      if (!part) return;
+      const hours = Number(part.hours) || 0;
+      const amount = roundMoney(part.amount);
+      if (!(hours > 0) && !(amount > 0)) return;
       laborLines.push({
         label: part.label,
         service: line.name,
-        hours: part.hours,
-        amount: roundMoney(part.amount),
+        hours,
+        amount,
+        flat: !!part.flat || !(hours > 0),
       });
     });
   });
@@ -488,7 +607,7 @@ const SELECTION_KEYS = [
   'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'printLocations',
   'sides', 'finish', 'shape', 'edge', 'holeCount', 'stakeType', 'stakeQty',
   'accessory1', 'accessoryQty1', 'accessory2', 'accessoryQty2', 'accessory3', 'accessoryQty3',
-  'installHours',
+  'installHours', 'materialCost', 'materialShipping', 'materialNote', 'blankCost', 'transferCost',
 ];
 
 export function selectionFrom(raw) {
@@ -505,22 +624,30 @@ export function selectionFrom(raw) {
 export function bookFromRows(rows, settings, tier) {
   const wholesale = tier === 'wholesale';
   const source = settings || {};
+  const margin = source.material_margin == null || source.material_margin === ''
+    ? null
+    : Number(source.material_margin);
   return {
     example: !!source.example,
+    tier: wholesale ? 'wholesale' : 'retail',
     labor_rate: Number(source.labor_rate) || 0,
     labor_rules: normalizeRules(source.labor_rules),
+    material_margin: Number.isFinite(margin) ? margin : null,
     items: (rows || []).filter((row) => row && row.active !== false).map((row) => {
-      const ownPrice = row.retail_price == null && row.wholesale_price == null;
-      const unitPrice = ownPrice
-        ? row.unit_price
-        : (wholesale ? row.wholesale_price : row.retail_price);
+      const hasListPrice = Object.prototype.hasOwnProperty.call(row, 'retail_price')
+        || Object.prototype.hasOwnProperty.call(row, 'wholesale_price');
+      const chosen = hasListPrice
+        ? (wholesale ? row.wholesale_price : row.retail_price)
+        : row.unit_price;
+      const missing = chosen == null || chosen === '';
       return {
         id: row.id,
         group_name: row.group_name,
         name: row.name,
         variant: row.variant || '',
         unit: row.unit,
-        unit_price: unitPrice,
+        unit_price: missing ? null : Number(chosen),
+        tbd: missing,
         note: row.note || '',
         labor_profile: row.labor_profile,
         sort_order: row.sort_order || 0,
@@ -556,38 +683,59 @@ export function publicEstimate(lines, book) {
   };
 }
 
+function unverifiedBox(paragraphs) {
+  const body = paragraphs.filter(Boolean).map((text) => `<p>${text}</p>`).join('');
+  return `<div class="form-alert" role="status" id="quote-check"><p><strong>Not verified.</strong></p>${body}</div>`;
+}
+
 export function checkedEstimateHtml(quote, book) {
   const selections = Array.isArray(quote && quote.selections) ? quote.selections.map(selectionFrom).filter(Boolean) : [];
   if (!quote || !Array.isArray(quote.lines) || !quote.lines.length) return '';
+  const submitted = {
+    material: roundMoney(quote.material_total),
+    labor: roundMoney(quote.labor_total),
+    total: roundMoney(quote.total),
+  };
+  const submittedText = `Submitted totals, not checked: materials ${esc(money(submitted.material))}, labor ${esc(money(submitted.labor))}, total ${esc(money(submitted.total))}.`;
   if (!selections.length) {
-    return `<div class="form-alert" role="status" id="quote-check">This estimate didn’t include the job choices, so the amounts were not checked against the price list.</div>${estimateHtml(quote)}`;
+    return unverifiedBox([
+      'This estimate didn’t include the job choices, so none of the lines could be priced again from the current list.',
+      submittedText,
+    ]) + estimateHtml({ ...quote, unverified: true });
   }
   const lines = [];
   const problems = [];
   selections.forEach((selection, index) => {
     const built = buildLine(selection, book);
     if (built.error || !built.line) {
-      problems.push(`Line ${index + 1} couldn’t be priced from the current list. ${built.error || ''}`.trim());
+      problems.push(`Line ${index + 1} could not be priced from the current list. ${built.error || ''}`.trim());
       return;
     }
     lines.push(built.line);
   });
-  const current = lines.length ? publicEstimate(lines, book) : null;
-  const submitted = {
-    material: roundMoney(quote.material_total),
-    labor: roundMoney(quote.labor_total),
-    total: roundMoney(quote.total),
-  };
-  const same = current
-    && !problems.length
-    && current.material_total === submitted.material
+  if (problems.length) {
+    const failedAll = lines.length === 0;
+    const banner = unverifiedBox([
+      failedAll
+        ? 'Every line failed to price from the current list. Nothing was recalculated.'
+        : `${problems.length} line${problems.length === 1 ? '' : 's'} could not be priced from the current list. Any recalculated figures leave those lines out, so they are not a checked total.`,
+      ...problems.map((problem) => esc(problem)),
+      submittedText,
+    ]);
+    if (failedAll) return banner + estimateHtml({ ...quote, unverified: true });
+    const partial = publicEstimate(lines, book);
+    partial.unverified = true;
+    return banner + estimateHtml(partial);
+  }
+  const current = publicEstimate(lines, book);
+  const same = current.material_total === submitted.material
     && current.labor_total === submitted.labor
     && current.total === submitted.total;
   if (same) {
     return `<p class="help" id="quote-check">Checked against the current price list. It matches what the customer submitted.</p>${estimateHtml(current)}`;
   }
-  const banner = `<div class="form-alert" role="status" id="quote-check"><p><strong>Checked against the current price list.</strong> The figures below were recalculated from the saved choices. They don’t match the submitted totals (materials ${esc(money(submitted.material))}, labor ${esc(money(submitted.labor))}, total ${esc(money(submitted.total))}).</p>${problems.map((problem) => `<p>${esc(problem)}</p>`).join('')}</div>`;
-  return banner + (current ? estimateHtml(current) : estimateHtml(quote));
+  const banner = `<div class="form-alert" role="status" id="quote-check"><p><strong>Checked against the current price list.</strong> The figures below were recalculated from the saved choices. They don’t match the submitted totals (materials ${esc(money(submitted.material))}, labor ${esc(money(submitted.labor))}, total ${esc(money(submitted.total))}).</p></div>`;
+  return banner + estimateHtml(current);
 }
 
 function esc(value) {
@@ -609,13 +757,20 @@ export function estimateHtml(quote) {
     </li>`;
   }).join('');
   const labor = (quote.labor || []).map((row) => {
-    return `<li>${esc(row.service)} — ${esc(row.label)} — ${esc(row.hours)} h — ${esc(money(row.amount))}</li>`;
+    const flat = row.flat || !(Number(row.hours) > 0);
+    const time = flat ? '' : ` — ${esc(row.hours)} h`;
+    return `<li>${esc(row.service)} — ${esc(row.label)}${time} — ${esc(money(row.amount))}</li>`;
   }).join('');
   const example = quote.example ? '<p class="example-flag"><strong>Example prices.</strong> Round placeholders for preview, not the shop price list.</p>' : '';
+  const unverified = quote.unverified
+    ? '<p class="unverified-flag" id="quote-unverified"><strong>Not verified.</strong> At least one line could not be priced from the current list.</p>'
+    : '';
+  const heading = quote.heading === false ? '' : '<h2 id="estimate-heading">Your estimate</h2>';
   return `<section id="estimate-summary" class="estimate-summary" aria-labelledby="estimate-heading">
     ${example}
+    ${unverified}
     <p class="kicker">Estimate only</p>
-    <h2 id="estimate-heading">Your estimate</h2>
+    ${heading}
     <p>${esc(quote.disclaimer || 'Estimate only. Subject to review by It’s Time Graphics.')}</p>
     <div class="estimate-layout">
       <div>

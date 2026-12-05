@@ -321,13 +321,10 @@ async function staffQuoteHtml(bundle) {
     ]);
     const org = orgs.find((row) => row.id === bundle.organization_id);
     const tier = org && org.price_tier === 'wholesale' ? 'wholesale' : 'retail';
-    const book = bookFromRows(items, {
-      ...settings,
-      example: store.getMode() === 'demo' || settings.example,
-    }, tier);
+    const book = bookFromRows(items, settings, tier);
     return checkedEstimateHtml(bundle.quote, book);
   } catch (error) {
-    return `<div class="form-alert" role="alert">${esc(error.message)}</div>${estimateHtml(bundle.quote)}`;
+    return `<div class="form-alert" role="status" id="quote-check"><p><strong>Not verified.</strong> ${esc(error.message)}</p></div>${estimateHtml({ ...bundle.quote, unverified: true })}`;
   }
 }
 

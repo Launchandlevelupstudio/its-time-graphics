@@ -121,7 +121,7 @@ export function seedData() {
     reference,
     created_at: created,
     updated_at: updated,
-    submitted_by: null,
+    submitted_by: ID.userBhpd,
   });
 
   const fleet = (id, vehicleId, workType, unit, details, status, correction, reference, created, updated) => ({
@@ -139,7 +139,7 @@ export function seedData() {
     reference,
     created_at: created,
     updated_at: updated,
-    submitted_by: null,
+    submitted_by: ID.userWssc,
   });
 
   const requests = [
@@ -203,6 +203,7 @@ export function seedData() {
 
   return {
     version: 1,
+    pricing_version: 2,
     organizations: [
       {
         id: ID.orgBhpd,

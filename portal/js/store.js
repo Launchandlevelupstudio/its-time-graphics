@@ -69,12 +69,10 @@ function memoryStorage() {
 function ensureDemoPricing(data) {
   const fresh = seedData();
   let changed = false;
-  if (!Array.isArray(data.price_items) || !data.price_items.length) {
+  if (data.pricing_version !== fresh.pricing_version || !Array.isArray(data.price_items) || !data.price_items.length || !data.pricing_settings) {
     data.price_items = fresh.price_items;
-    changed = true;
-  }
-  if (!data.pricing_settings) {
     data.pricing_settings = fresh.pricing_settings;
+    data.pricing_version = fresh.pricing_version;
     changed = true;
   }
   data.organizations.forEach((org) => {
@@ -90,6 +88,13 @@ function ensureDemoPricing(data) {
       changed = true;
     }
   });
+  (data.requests || []).forEach((row) => {
+    if (row.submitted_by) return;
+    const match = fresh.requests.find((item) => item.id === row.id);
+    if (!match || !match.submitted_by) return;
+    row.submitted_by = match.submitted_by;
+    changed = true;
+  });
   return changed;
 }
 
@@ -101,21 +106,29 @@ function tierOf(value, fallback) {
 function customerPriceBook(data, tier) {
   const settings = data.pricing_settings || { labor_rate: 0, labor_rules: {} };
   const useWholesale = tier === 'wholesale';
+  const margin = settings.material_margin == null || settings.material_margin === '' ? null : Number(settings.material_margin);
   return {
-    example: true,
+    example: !!settings.example,
+    tier: useWholesale ? 'wholesale' : 'retail',
     labor_rate: Number(settings.labor_rate) || 0,
     labor_rules: normalizeRules(settings.labor_rules),
-    items: (data.price_items || []).filter((item) => item.active !== false).map((item) => ({
-      id: item.id,
-      group_name: item.group_name,
-      name: item.name,
-      variant: item.variant || '',
-      unit: item.unit,
-      unit_price: useWholesale ? item.wholesale_price : item.retail_price,
-      note: item.note || '',
-      labor_profile: item.labor_profile,
-      sort_order: item.sort_order || 0,
-    })),
+    material_margin: Number.isFinite(margin) ? margin : null,
+    items: (data.price_items || []).filter((item) => item.active !== false).map((item) => {
+      const unitPrice = useWholesale ? item.wholesale_price : item.retail_price;
+      const missing = unitPrice == null || unitPrice === '';
+      return {
+        id: item.id,
+        group_name: item.group_name,
+        name: item.name,
+        variant: item.variant || '',
+        unit: item.unit,
+        unit_price: missing ? null : Number(unitPrice),
+        tbd: missing,
+        note: item.note || '',
+        labor_profile: item.labor_profile,
+        sort_order: item.sort_order || 0,
+      };
+    }),
   };
 }
 
@@ -140,7 +153,7 @@ function sanitizeQuote(quote) {
         'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'printLocations',
         'sides', 'finish', 'shape', 'edge', 'holeCount', 'stakeType', 'stakeQty',
         'accessory1', 'accessoryQty1', 'accessory2', 'accessoryQty2', 'accessory3', 'accessoryQty3',
-        'installHours',
+        'installHours', 'materialCost', 'materialShipping', 'materialNote', 'blankCost', 'transferCost',
       ].forEach((key) => {
         if (row && row[key] != null) selection[key] = text(row[key], 500);
       });
@@ -159,6 +172,7 @@ function sanitizeQuote(quote) {
       service: text(row.service, 160),
       hours: num(row.hours),
       amount: num(row.amount),
+      flat: !!row.flat || (!(Number(row.hours) > 0) && num(row.amount) > 0),
     })),
     material_total: num(src.material_total),
     labor_total: num(src.labor_total),
@@ -167,13 +181,17 @@ function sanitizeQuote(quote) {
   };
 }
 
+function moneyOrNull(value, label) {
+  if (value == null || String(value).trim() === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${label} has to be a number, or blank for TBD – needs price from owner.`);
+  return Math.round(n * 100) / 100;
+}
+
 function priceRecord(input, existing) {
   const unit = ['sqft', 'item', 'vehicle', 'flat', 'hour'].includes(input.unit) ? input.unit : 'item';
-  const retail = Number(input.retail_price);
-  const wholesale = Number(input.wholesale_price);
-  if (!Number.isFinite(retail) || retail < 0 || !Number.isFinite(wholesale) || wholesale < 0) {
-    throw new Error('Enter retail and wholesale prices as numbers.');
-  }
+  const retail = moneyOrNull(input.retail_price, 'Retail price');
+  const wholesale = moneyOrNull(input.wholesale_price, 'Wholesale price');
   const group = clean(input.group_name, 160);
   const name = clean(input.name, 160);
   if (!group || !name) throw new Error('Add a group and a service name.');
@@ -188,8 +206,8 @@ function priceRecord(input, existing) {
     name,
     variant: clean(input.variant, 160),
     unit,
-    retail_price: Math.round(retail * 100) / 100,
-    wholesale_price: Math.round(wholesale * 100) / 100,
+    retail_price: retail,
+    wholesale_price: wholesale,
     supplier_cost: supplier == null ? null : Math.round(supplier * 100) / 100,
     note: clean(input.note, 500),
     labor_profile: clean(input.labor_profile, 40) || 'item',
@@ -303,6 +321,7 @@ function createDemoBackend(storage) {
       vehicle_id: row.vehicle_id,
       vehicle_label: vehicle ? vehicle.label : '',
       quote: row.quote || null,
+      submitted_by: row.submitted_by || null,
     };
   }
 
@@ -711,7 +730,7 @@ function createDemoBackend(storage) {
         labor_rate: Number(settings.labor_rate) || 0,
         labor_rules: normalizeRules(settings.labor_rules),
         material_margin: settings.material_margin == null ? null : Number(settings.material_margin),
-        example: true,
+        example: !!settings.example,
       };
     },
 
@@ -723,14 +742,14 @@ function createDemoBackend(storage) {
       let margin = null;
       if (input.material_margin != null && String(input.material_margin).trim() !== '') {
         margin = Number(input.material_margin);
-        if (!Number.isFinite(margin) || margin < 0) throw new Error('The margin field has to be a number, or blank.');
+        if (!Number.isFinite(margin) || margin < 0 || margin >= 1) throw new Error('Enter the margin as a fraction under 1, such as 0.40 for 40%, or leave it blank.');
       }
       data.pricing_settings = {
         id: 1,
         labor_rate: Math.round(rate * 100) / 100,
         labor_rules: normalizeRules(input.labor_rules),
         material_margin: margin,
-        example: true,
+        example: !!(data.pricing_settings && data.pricing_settings.example),
       };
       save(data);
       return data.pricing_settings;
@@ -782,6 +801,8 @@ function createDemoBackend(storage) {
       if (input.request_id) {
         const row = byId(data.requests, input.request_id);
         if (!row || row.organization_id !== current.organization_id) throw new Error('That request isn’t on your account.');
+        if (row.submitted_by !== current.id) throw new Error('You can only attach an estimate to a request you submitted.');
+        if (row.status !== 'awaiting') throw new Error('This request can no longer be changed.');
         const now = new Date().toISOString();
         row.quote = quote;
         row.updated_at = now;
@@ -1162,12 +1183,13 @@ async function createLiveBackend() {
       template_name: template.name || '',
       vehicle_id: row.vehicle_id,
       vehicle_label: vehicle.label || '',
+      submitted_by: row.submitted_by || null,
     };
   }
 
   const listSelect = `
     id, reference, status, correction_requested, quantity, work_type, notes, values, created_at, updated_at,
-    organization_id, product_area_id, template_id, vehicle_id,
+    organization_id, product_area_id, template_id, vehicle_id, submitted_by,
     organization:organizations(name),
     product_area:product_areas(name, type),
     template:templates(name),
@@ -1588,11 +1610,19 @@ async function createLiveBackend() {
       const { data, error } = await supabase.rpc('my_price_book');
       if (error) throw fail(error);
       const book = data || {};
+      const margin = book.material_margin == null || book.material_margin === '' ? null : Number(book.material_margin);
       return {
         example: false,
+        tier: book.tier === 'wholesale' ? 'wholesale' : 'retail',
         labor_rate: Number(book.labor_rate) || 0,
         labor_rules: normalizeRules(book.labor_rules),
-        items: Array.isArray(book.items) ? book.items : [],
+        material_margin: Number.isFinite(margin) ? margin : null,
+        items: (Array.isArray(book.items) ? book.items : []).map((row) => ({
+          ...row,
+          variant: row.variant || '',
+          unit_price: row.unit_price == null || row.unit_price === '' ? null : Number(row.unit_price),
+          tbd: row.unit_price == null || row.unit_price === '',
+        })),
       };
     },
 
@@ -1619,7 +1649,7 @@ async function createLiveBackend() {
       let margin = null;
       if (input.material_margin != null && String(input.material_margin).trim() !== '') {
         margin = Number(input.material_margin);
-        if (!Number.isFinite(margin) || margin < 0) throw new Error('The margin field has to be a number, or blank.');
+        if (!Number.isFinite(margin) || margin < 0 || margin >= 1) throw new Error('Enter the margin as a fraction under 1, such as 0.40 for 40%, or leave it blank.');
       }
       const payload = {
         id: 1,

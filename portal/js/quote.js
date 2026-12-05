@@ -19,6 +19,7 @@ function blankState() {
 
 let state = blankState();
 let activeOwner = '';
+let viewerId = '';
 let book = null;
 let requests = [];
 let focusNext = true;
@@ -61,6 +62,11 @@ function blankDraft() {
     accessory3: '',
     accessoryQty3: '1',
     installHours: '1',
+    materialCost: '',
+    materialShipping: '',
+    materialNote: '',
+    blankCost: '',
+    transferCost: '',
   };
 }
 
@@ -240,8 +246,10 @@ async function render() {
     main.innerHTML = await draw(session);
     if (seq !== renderSeq) return;
     if (focus) {
-      focusHeading();
+      const scroller = document.querySelector('.scroller');
+      if (scroller) scroller.scrollTop = 0;
       window.scrollTo(0, 0);
+      focusHeading();
     }
   } catch (error) {
     if (seq !== renderSeq) return;
@@ -253,6 +261,7 @@ async function draw(session) {
   if (!session || session.pending || session.role === 'none') return signInView(session);
   if (session.role !== 'customer') return staffGate();
   book = await store.listCustomerPrices();
+  viewerId = session.id || '';
   remember(session);
   requests = await store.listRequests();
   if (state.view === 'summary') return summaryView();
@@ -376,7 +385,7 @@ function detailsFields(profile, draft) {
       <fieldset><legend>Production type</legend>${choices('process', STRIPE_PROCESS, draft.process)}</fieldset>
       ${grade}
       <fieldset><legend>Material source</legend>${choices('source', MATERIAL_SOURCE, draft.source)}</fieldset>
-      <p class="help">In-stock uses the published price. Special-order and customer-supplied material are flagged for It’s Time Graphics to confirm. The line still shows the in-stock materials price.</p>
+      <p class="help">In-stock uses the published square-foot price. Special-order replaces that allowance with the landed purchase cost at the material margin. Customer-supplied material has no price in the source, so that choice cannot be estimated yet.</p>
       <fieldset><legend>Stripe shape / weeding</legend>${choices('weeding', WEEDING, draft.weeding)}</fieldset>
       <p class="help">Ordinary weeding is included in the materials price. Moderate and detailed weeding add extra time in Estimated labor, once per piece, rounded to the quarter hour.</p>
       <fieldset><legend>Artwork / design</legend>${choices('artwork', STRIPE_ARTWORK, draft.artwork)}</fieldset>
@@ -386,7 +395,7 @@ function detailsFields(profile, draft) {
   if (profile === 'apparel') {
     return `${description}
       <fieldset><legend>Who supplies the garments?</legend>${choices('garmentSource', [['itg', 'It’s Time Graphics supplies the garments'], ['customer', 'Customer supplies the garments']], draft.garmentSource)}</fieldset>
-      <p class="help">Garments are on the line only when we supply them. If the front and back are different sizes, add each size as its own line and include the garment on only one of them.</p>
+      <p class="help">Garments are on the line only when we supply them. Retail starting prices are T-shirt $12, apron $15, and hoodie $35. Wholesale list prices were not in the source, so enter the blank cost for a trade account. If the front and back are different sizes, add each size as its own line and include the garment on only one of them.</p>
       ${field('garmentType', 'Garment type', selectInput('garmentType', GARMENTS, draft.garmentType))}
       <fieldset><legend>Print locations per garment</legend>${choices('printLocations', [['1', '1 — front, back, sleeve, or similar'], ['2', '2 — for example front and back'], ['3', '3 locations'], ['4', '4 locations']], draft.printLocations)}</fieldset>
       <fieldset><legend>Artwork / design</legend>${choices('artwork', ARTWORK, draft.artwork)}</fieldset>`;
@@ -408,7 +417,7 @@ function detailsFields(profile, draft) {
     const hardware = [['', 'None']].concat(addonNames(book.items, 'hardware').map((name) => [name, name]));
     return `${description}
       <fieldset><legend>Printed sides</legend>${choices('sides', SIDES, draft.sides)}</fieldset>
-      <p class="help">Double-sided counts both faces. Pole pockets replace hems when you pick that edge. Poles are separate.</p>
+      <p class="help">Single-sided uses the list price. Double-sided was not priced in the source, so that choice cannot be estimated yet. Pole pockets replace hems when you pick that edge. Poles are separate. Finishes, stakes, and hardware stay off this form until they have a price.</p>
       ${field('finish', 'Surface finish', selectInput('finish', finishes, draft.finish))}
       ${field('shape', 'Shape', selectInput('shape', shapes, draft.shape))}
       ${field('edge', 'Edge finishing', selectInput('edge', edges, draft.edge))}
@@ -453,7 +462,23 @@ function sizeFields(profile, draft) {
       : profile === 'flat' ? 'How many?'
         : profile === 'striping' ? 'How many strips or pieces?'
           : 'Quantity';
-  const qtyHelp = profile === 'striping' ? 'Two side strips means quantity 2.' : '';
+  const qtyHelp = profile === 'striping' ? 'Two side strips means quantity 2. Design is once for this line. Wholesale production has a $50 minimum. No quantity discount is applied.' : '';
+  let costs = '';
+  if (profile === 'striping' && draft.source === 'special') {
+    costs = `<fieldset><legend>Special-order material</legend>
+      <p class="help">Enter your cost, not a selling price. Include supplier minimums. Do not include shipping twice. The landed cost replaces the in-stock allowance at a 40% margin (cost ÷ 0.60).</p>
+      ${field('materialCost', 'Required material purchase cost ($)', textInput('materialCost', draft.materialCost, 'inputmode="decimal" min="0" step="0.01" required'))}
+      ${field('materialShipping', 'Material shipping ($)', textInput('materialShipping', draft.materialShipping, 'inputmode="decimal" min="0" step="0.01"'), 'Leave blank if shipping is already in the purchase cost.')}
+      ${field('materialNote', 'Material / color / order notes', `<textarea id="materialNote" name="materialNote">${esc(draft.materialNote)}</textarea>`)}
+    </fieldset>`;
+  }
+  if (profile === 'apparel') {
+    costs = `<fieldset><legend>Actual costs, if you have them</legend>
+      <p class="help">Optional. A blank garment cost replaces the starting price: cost ÷ 0.60. A transfer order cost, including shipping, is cost ÷ 0.60, plus $6 retail or $5 trade press application per print location. Without a transfer cost, this line cannot be priced — those size prices were cut off.</p>
+      ${draft.garmentSource === 'customer' ? '' : field('blankCost', 'Actual blank garment cost each ($)', textInput('blankCost', draft.blankCost, 'inputmode="decimal" min="0" step="0.01"'))}
+      ${field('transferCost', 'Actual transfer order cost, including shipping ($)', textInput('transferCost', draft.transferCost, 'inputmode="decimal" min="0" step="0.01"'))}
+    </fieldset>`;
+  }
   let extra = '';
   if (profile === 'sign') {
     extra = field('holeCount', 'Grommets or holes, total for this line', textInput('holeCount', draft.holeCount, 'inputmode="numeric" min="0" step="1"'), 'Enter the total, or 0 if you don’t need any.');
@@ -470,7 +495,8 @@ function sizeFields(profile, draft) {
   return `${size}
     ${field('quantity', qtyLabel, textInput('quantity', draft.quantity, 'inputmode="numeric" min="1" step="1" required'), qtyHelp)}
     ${itemSized ? '' : ''}
-    ${extra}`;
+    ${extra}
+    ${costs}`;
 }
 
 function reviewBlock(service) {
@@ -482,7 +508,10 @@ function reviewBlock(service) {
       <div class="actions"><button type="button" class="btn o" data-action="back">Back</button></div>`;
   }
   const line = built.line;
-  const hours = (line.labor || []).map((part) => `<li>${esc(part.label)} — ${esc(part.hours)} h</li>`).join('');
+  const hours = (line.labor || []).map((part) => {
+    if (part.flat || !(Number(part.hours) > 0)) return `<li>${esc(part.label)} — ${esc(money(part.amount))}</li>`;
+    return `<li>${esc(part.label)} — ${esc(part.hours)} h</li>`;
+  }).join('');
   return `
     <h1>Review this line</h1>
     <p class="kicker">${esc(service.group)}</p>
@@ -512,7 +541,9 @@ function summaryView() {
     return stepView();
   }
   const quote = publicEstimate(state.lines, book);
-  const options = requests.map((row) => `<option value="${esc(row.id)}">${esc(row.reference)} · ${esc(row.area_name)}</option>`).join('');
+  quote.heading = false;
+  const attachable = requests.filter((row) => row.status === 'awaiting' && row.submitted_by === viewerId);
+  const options = attachable.map((row) => `<option value="${esc(row.id)}">${esc(row.reference)} · ${esc(row.area_name)}</option>`).join('');
   const attach = options ? `
     <label for="attach-id">Or attach it to a request you already sent</label>
     <select id="attach-id" name="request_id"><option value="">Choose a request</option>${options}</select>
@@ -521,8 +552,8 @@ function summaryView() {
     return `<li><span>${esc(line.name)}</span> <button type="button" class="text-btn" data-action="remove-line" data-index="${index}">Remove</button></li>`;
   }).join('');
   return page('Your estimate', `
-    <h1 class="sr">Your estimate</h1>
     <p class="back"><button type="button" class="text-btn" data-action="more">Add another service</button></p>
+    <h1 id="estimate-heading">Your estimate</h1>
     ${estimateHtml(quote)}
     <h2>Lines in this estimate</h2>
     <ul class="plain-list">${remove}</ul>

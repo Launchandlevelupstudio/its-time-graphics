@@ -13,6 +13,13 @@ function text(value, max) {
   return String(value ?? '').trim().slice(0, max);
 }
 
+function priceOrTbd(value, index, label) {
+  if (value == null || String(value).trim() === '' || String(value).trim().toLowerCase() === 'tbd') return null;
+  const n = num(value, null);
+  if (n == null) throw new Error(`Row ${index}: ${label} must be a number, or blank for TBD – needs price from owner.`);
+  return n;
+}
+
 function flag(value) {
   const raw = String(value ?? '').trim().toLowerCase();
   if (!raw) return true;
@@ -46,9 +53,8 @@ function rowFrom(raw, index) {
   const name = text(raw.name, 160);
   const group = text(raw.group || raw.group_name, 160);
   if (!group || !name) throw new Error(`Row ${index}: group and name are required.`);
-  const retail = num(raw.retail_price, null);
-  const wholesale = num(raw.wholesale_price, null);
-  if (retail == null || wholesale == null) throw new Error(`Row ${index}: retail_price and wholesale_price must be numbers.`);
+  const retail = priceOrTbd(raw.retail_price, index, 'retail_price');
+  const wholesale = priceOrTbd(raw.wholesale_price, index, 'wholesale_price');
   const supplier = num(raw.supplier_cost, null);
   return {
     group_name: group,

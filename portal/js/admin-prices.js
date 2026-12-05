@@ -4,22 +4,28 @@ import * as store from './store.js';
 import { alertBox, esc } from './ui.js';
 import { NUMBER_HEIGHTS, defaultLaborRules, money, normalizeRules } from './quote-calc.js';
 
+function priceText(value, profile) {
+  if (value == null || value === '') return '<span class="tbd-price">TBD – needs price from owner</span>';
+  if (Number(value) === 0 && ['design', 'install', 'apparel'].includes(profile)) return `${esc(money(0))} materials`;
+  return esc(money(value));
+}
+
 const UNITS = ['sqft', 'item', 'vehicle', 'flat', 'hour'];
 const PROFILES = ['numbers', 'striping', 'apparel', 'sign', 'sqft', 'item', 'vehicle', 'flat', 'hour', 'wrap_partial', 'wrap_full', 'floor', 'design', 'install', 'removal', 'garment', 'transfer', 'addon'];
 
 function rulesForm(rules, margin) {
   const design = rules.design_hours;
   const weed = rules.weeding_hours_per_piece;
-  const install = rules.install_hours;
-  const heights = NUMBER_HEIGHTS.map((height) => {
-    const value = rules.numbers_hours_per_piece[height];
-    return `<label>${esc(height)} <input name="nh_${esc(height)}" type="number" min="0" step="0.25" value="${esc(value)}"></label>`;
-  }).join('');
+  const press = rules.press_flat || {};
+  const floor = rules.floor_install_flat || {};
+  const dollars = rules.numbers_labor_dollars || {};
+  const listed = NUMBER_HEIGHTS.map((height) => `${height}: ${dollars[height] == null ? '—' : dollars[height]}`).join('; ');
+  const install = rules.install_hours || {};
   const installFields = Object.keys(install).map((key) => {
     return `<label>${esc(key.replace(/_/g, ' '))} <input name="in_${esc(key)}" type="number" min="0" step="0.05" value="${esc(install[key])}"></label>`;
   }).join('');
-  return `<details>
-    <summary>Labor hour rules</summary>
+  return `<details open>
+    <summary>Labor rules from the calculator</summary>
     <div class="rule-grid">
       <label>Round labor to (hours) <input name="round_to" type="number" min="0.25" step="0.25" value="${esc(rules.round_to)}"></label>
       <label>Design, ready (hours) <input name="design_ready" type="number" min="0" step="0.25" value="${esc(design.ready)}"></label>
@@ -29,14 +35,20 @@ function rulesForm(rules, margin) {
       <label>Extra weeding, simple (hours each) <input name="weed_simple" type="number" min="0" step="0.125" value="${esc(weed.simple)}"></label>
       <label>Extra weeding, moderate (hours each) <input name="weed_moderate" type="number" min="0" step="0.125" value="${esc(weed.moderate)}"></label>
       <label>Extra weeding, detailed (hours each) <input name="weed_detailed" type="number" min="0" step="0.125" value="${esc(weed.detailed)}"></label>
+      <label>Press application, retail ($) <input name="press_retail" type="number" min="0" step="0.01" value="${esc(press.retail)}"></label>
+      <label>Press application, trade ($) <input name="press_wholesale" type="number" min="0" step="0.01" value="${esc(press.wholesale)}"></label>
+      <label>Wholesale striping minimum ($) <input name="wholesale_minimum" type="number" min="0" step="0.01" value="${esc(rules.wholesale_production_minimum)}"></label>
+      <label>Floor install, retail flat ($) <input name="floor_install_retail" type="number" min="0" step="0.01" value="${floor.retail == null ? '' : esc(floor.retail)}"></label>
+      <label>Floor install, trade flat ($) <input name="floor_install_wholesale" type="number" min="0" step="0.01" value="${floor.wholesale == null ? '' : esc(floor.wholesale)}"></label>
     </div>
-    <h3>Number application hours per location</h3>
-    <div class="rule-grid">${heights}</div>
-    <h3>Other labor hours</h3>
+    <p class="help">Design is once per line. Extra weeding is per piece and rounds to the quarter hour. Press is a flat amount per print location when a transfer order cost is entered, not an hour rate. The striping wholesale minimum applies to that line’s production price. Floor install is the suggested flat from the source; leave trade blank for TBD – needs price from owner.</p>
+    <p class="help">Number application dollars in the source, not added (the function was cut off): ${esc(listed)}.</p>
+    <h3>Installation hours</h3>
+    <p class="help">These stay at 0. The source says installation is separate and does not give hour formulas. A number you type here is used. Zero shows as TBD – needs price from owner on the estimate.</p>
     <div class="rule-grid">${installFields}</div>
-    <label for="material-margin">Material margin <span class="req-mark">(staff only, optional)</span></label>
-    <input id="material-margin" name="material_margin" type="number" min="0" step="0.01" value="${esc(margin)}">
-    <p class="help">Stored for your notes. Customer estimates do not use it, and customers cannot read it.</p>
+    <label for="material-margin">Material margin <span class="req-mark">(0.40 means 40%)</span></label>
+    <input id="material-margin" name="material_margin" type="number" min="0" max="0.99" step="0.01" value="${esc(margin)}">
+    <p class="help">Special-order material, blank garments, and transfer orders use cost ÷ (1 − margin). 0.40 is cost ÷ 0.60. Customers do not see this field. They do see the price it produces.</p>
   </details>`;
 }
 
@@ -51,9 +63,11 @@ function readRules(form) {
   base.weeding_hours_per_piece.simple = value('weed_simple');
   base.weeding_hours_per_piece.moderate = value('weed_moderate');
   base.weeding_hours_per_piece.detailed = value('weed_detailed');
-  NUMBER_HEIGHTS.forEach((height) => {
-    base.numbers_hours_per_piece[height] = value(`nh_${height}`);
-  });
+  base.press_flat.retail = value('press_retail');
+  base.press_flat.wholesale = value('press_wholesale');
+  base.wholesale_production_minimum = value('wholesale_minimum');
+  base.floor_install_flat.retail = value('floor_install_retail');
+  base.floor_install_flat.wholesale = value('floor_install_wholesale');
   Object.keys(base.install_hours).forEach((key) => {
     base.install_hours[key] = value(`in_${key}`);
   });
@@ -81,12 +95,12 @@ function itemForm(editing) {
       <div><label for="pi-profile">Labor profile</label><select id="pi-profile" name="labor_profile">${profileOpts}</select></div>
     </div>
     <div class="pair">
-      <div><label for="pi-retail">Retail price</label><input id="pi-retail" name="retail_price" type="number" min="0" step="0.01" required value="${esc(row.retail_price)}"></div>
-      <div><label for="pi-wholesale">Wholesale price</label><input id="pi-wholesale" name="wholesale_price" type="number" min="0" step="0.01" required value="${esc(row.wholesale_price)}"></div>
+      <div><label for="pi-retail">Retail price</label><input id="pi-retail" name="retail_price" type="number" min="0" step="0.01" value="${row.retail_price == null ? '' : esc(row.retail_price)}"></div>
+      <div><label for="pi-wholesale">Wholesale price</label><input id="pi-wholesale" name="wholesale_price" type="number" min="0" step="0.01" value="${row.wholesale_price == null ? '' : esc(row.wholesale_price)}"></div>
     </div>
     <label for="pi-cost">Supplier cost <span class="req-mark">(staff only, optional)</span></label>
     <input id="pi-cost" name="supplier_cost" type="number" min="0" step="0.01" value="${row.supplier_cost == null ? '' : esc(row.supplier_cost)}">
-    <p class="help">Customers never see supplier cost. The estimate uses only the tier price for their organization.</p>
+    <p class="help">Leave a price blank for TBD – needs price from owner. A blank price is not offered on that tier. Customers never see supplier cost.</p>
     <label for="pi-note">Customer note <span class="req-mark">(optional)</span></label>
     <textarea id="pi-note" name="note">${esc(row.note || '')}</textarea>
     <div class="pair">
@@ -108,9 +122,9 @@ export async function pricesView(route) {
   ]);
   const rules = normalizeRules(settings.labor_rules);
   const editing = items.find((item) => item.id === (route.query.get('id') || '')) || null;
-  const example = store.getMode() === 'demo' || settings.example
-    ? '<p class="example-flag"><strong>Example prices.</strong> Round placeholders until you paste your own list. Customers in demo mode see these, labeled as examples.</p>'
-    : '';
+  const example = settings.example
+    ? '<p class="example-flag"><strong>Example prices.</strong> Round placeholders until you paste your own list.</p>'
+    : '<p class="example-flag">Shop prices from the owner’s calculator. A blank cell is <strong>TBD – needs price from owner</strong> and is not offered on that tier. $0.00 materials means the charge is labor, not a missing price.</p>';
   const tiers = orgs.map((org) => {
     const tier = org.price_tier === 'wholesale' ? 'wholesale' : 'retail';
     return `<div class="tier-row"><span>${esc(org.name)}</span><select name="tier_${esc(org.id)}" aria-label="Price tier for ${esc(org.name)}">
@@ -122,8 +136,8 @@ export async function pricesView(route) {
     return `<tr>
       <td data-label="Service"><a href="#/prices?id=${esc(item.id)}">${esc(item.name)}</a><span class="req-sub">${esc(item.group_name)}${item.variant ? ` · ${esc(item.variant)}` : ''}${item.active === false ? ' · Hidden' : ''}</span></td>
       <td data-label="Unit">${esc(item.unit)}</td>
-      <td data-label="Retail">${esc(money(item.retail_price))}</td>
-      <td data-label="Wholesale">${esc(money(item.wholesale_price))}</td>
+      <td data-label="Retail">${priceText(item.retail_price, item.labor_profile)}</td>
+      <td data-label="Wholesale">${priceText(item.wholesale_price, item.labor_profile)}</td>
       <td data-label="Profile">${esc(item.labor_profile)}</td>
     </tr>`;
   }).join('');

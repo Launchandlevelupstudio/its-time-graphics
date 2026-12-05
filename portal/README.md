@@ -130,18 +130,18 @@ Business cards: choose an approved version, fill in the fields, choose a quantit
 
 Fleet graphics: pick a vehicle, pick the kind of work, enter the unit or asset number and the details, add photos if they have them, review, and send.
 
-Get an estimate: from the customer home page, open Get an estimate. They pick a service, the details, then the size and quantity. The line price is materials and production. Estimated labor (design, extra weeding, application, pressing, installation) is a separate section at the end. They can send it as a new request or attach it to one they already sent. The request stores those choices. On the staff request, the totals are calculated again from the current price list. If they differ from what the customer submitted, both are shown. They cannot pick retail or wholesale. You set that on the organization. A draft stays with that sign-in and is removed when they sign out.
+Get an estimate: from the customer home page, open Get an estimate. They pick a service, the details, then the size and quantity. The line price is materials and production. Estimated labor (design time, extra weeding, press application, and any installation that has an hour rule) is a separate section at the end. They can send it as a new request or attach it to a request they submitted while it is still Awaiting. The request stores those choices. On the staff request, the totals are calculated again from the current price list. If a line cannot be priced again, the estimate is labeled Not verified, including when every line fails. If the recalculated totals differ, both are shown. They cannot pick retail or wholesale. You set that on the organization. A draft stays with that sign-in and is removed when they sign out.
 
 ## Price list
 
 Staff, then Price list.
 
-- Set the labor rate and the hour rules (design, extra weeding, number application, installation, and the rest).
+- Set the labor rate and the hour rules. The loaded rate is $75/hour. Design is 0.5 h basic, 1.5 h custom, and 3 h complex, once per line. Extra weeding is 0.125 h per piece for moderate and 0.25 h per piece for detailed, rounded to the quarter hour. Press application is $6 retail or $5 trade per print location when a transfer order cost is entered. Floor graphics add a $500 retail flat install. Installation hour fields start at 0 because the source did not include those formulas.
 - Set each organization’s price tier: Retail or Wholesale / trade. Customers never see a customer-type switch. An estimate uses only that organization’s tier.
-- Add or edit services, units, both prices, and a customer note. Supplier cost is optional and stays on this screen.
-- The material margin field is optional and for your notes. Customer estimates do not use it, and customers cannot read it.
+- Add or edit services, units, both prices, and a customer note. Leave a price blank for TBD – needs price from owner. That tier cannot select it. Supplier cost is optional and stays on this screen.
+- Material margin is 0.40, which means cost ÷ 0.60. Special-order striping, an entered blank-garment cost, and an entered transfer order cost use it. Customers do not see the margin field.
 
-Demo mode shows example prices and an example labor rate, labeled Example prices. Replace them by pasting your list. The paste replaces the services and, when the JSON includes them, the labor rate and hour rules, in one save. If that save fails, the old list stays.
+The loaded list is the owner’s calculator, not a round placeholder. Rows the dump cut off are marked TBD – needs price from owner. Demo mode still keeps requests in this browser. Pasting a list replaces the services and, when the JSON includes them, the labor rate and hour rules, in one save. If that save fails, the old list stays. `portal/supabase/price-seed.sql` is the same shop list as the end of `schema.sql`.
 
 CSV, with a header row:
 
@@ -182,7 +182,7 @@ Optional staff-only keys are `supplier_cost` on an item and `material_margin` on
 
 Vehicle numbers need one row per height and material. The variant is the height, a space, a vertical bar, a space, then the material. Striping variants are `Solid-color cut vinyl`, `Print — standard vehicle vinyl`, and `Print — premium cast`. Apparel uses garment rows (profile `garment`) and `DTF transfer` rows whose variant is the size band (`Up to 4 inches`, `Up to 8 inches`, `Up to 12 inches`, `Over 12 inches`). Sign finishes, edges, stakes, and hardware are `addon` rows. The variant on those is `finish`, `shape`, `edge`, `stake`, `grommet`, or `hardware`.
 
-After you create the Supabase project, run `portal/supabase/schema.sql` again if the price tables are not there yet. It is safe to run more than once. Add an Other product area named Estimates for each organization so a customer can send the estimate as a request. The example organizations already have one.
+After you create the Supabase project, run `portal/supabase/schema.sql` again if the price tables are not there yet. It is safe to run more than once. The price section replaces the seeded shop rows and the labor settings. Run `portal/supabase/price-seed.sql` alone only after the tables already exist. Add an Other product area named Estimates for each organization so a customer can send the estimate as a request. The example organizations already have one. A customer can attach an estimate only to a request they submitted, and only while it is Awaiting. Staff can attach to any Awaiting request.
 
 On a request, they can approve a proof or request a correction. A correction needs a message. The request goes back to Awaiting, and the badge says Correction requested until you send a new proof. If they attached an estimate, it stays on the request for you to review.
 
