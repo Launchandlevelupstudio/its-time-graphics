@@ -136,7 +136,7 @@ Get an estimate: from the customer home page, open Get an estimate. They pick a 
 
 Staff, then Price list.
 
-- Set the labor rate and the hour rules. The loaded rate is $75/hour. Design is 0.5 h basic, 1.5 h custom, and 3 h complex, once per line. Extra weeding is 0.125 h per piece for moderate and 0.25 h per piece for detailed, rounded to the quarter hour. Press application is $6 retail or $5 trade per print location when a transfer order cost is entered. Floor graphics add a $500 retail flat install. Installation hour fields start at 0 because the source did not include those formulas.
+- Set the labor rate and the hour rules. The loaded rate is $75/hour. Design is 0.5 h basic, 1.5 h custom, and 3 h complex, once per line. Extra weeding is 0.125 h per piece for moderate and 0.25 h per piece for detailed, rounded to the nearest quarter hour. An entered blank garment cost is cost ÷ 0.60 for retail and wholesale. Press application is $6 retail or $5 trade per print location when a transfer order cost is entered. Floor graphics add a $500 retail flat install. Installation hour fields start at 0 because the source did not include those formulas.
 - Set each organization’s price tier: Retail or Wholesale / trade. Customers never see a customer-type switch. An estimate uses only that organization’s tier.
 - Add or edit services, units, both prices, and a customer note. Leave a price blank for TBD – needs price from owner. That tier cannot select it. Supplier cost is optional and stays on this screen.
 - Material margin is 0.40, which means cost ÷ 0.60. Special-order striping, an entered blank-garment cost, and an entered transfer order cost use it. Customers do not see the margin field.

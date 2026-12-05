@@ -3,7 +3,7 @@
 import { SUPABASE_ANON_KEY, SUPABASE_URL, isConfigured } from './config.js';
 import { seedData } from './demo-data.js';
 import { parsePricePaste } from './price-import.js';
-import { normalizeRules } from './quote-calc.js';
+import { duplicateActiveItem, duplicateActiveMessage, normalizeRules } from './quote-calc.js';
 import { fieldId, parseVehicleCsv, portalAsset, slugify, validEmail } from './ui.js';
 
 const DATA_KEY = 'itg-portal-demo-v1';
@@ -136,28 +136,32 @@ function sanitizeQuote(quote) {
   const src = quote && typeof quote === 'object' ? quote : null;
   if (!src || !Array.isArray(src.lines) || !src.lines.length) throw new Error('Add at least one line to the estimate.');
   if (src.lines.length > 30) throw new Error('Send 30 lines or fewer.');
-  const num = (value) => {
+  const clamp = (value, max) => {
     const n = Number(value);
     if (!Number.isFinite(n) || n < 0) return 0;
-    return Math.round(n * 100) / 100;
+    return Math.round(Math.min(n, max) * 100) / 100;
   };
+  const num = (value) => clamp(value, 1000000);
+  const total = (value) => clamp(value, 10000000);
+  const hours = (value) => clamp(value, 1000);
   const text = (value, max) => clean(value, max);
   return {
     example: !!src.example,
+    customer_submitted: true,
     disclaimer: text(src.disclaimer, 400) || 'Estimate only. Subject to review by It’s Time Graphics.',
     selections: (Array.isArray(src.selections) ? src.selections : []).slice(0, 30).map((row) => {
       const selection = {};
       [
-        'service', 'description', 'numbers', 'vehicleCount', 'heightBand', 'numberMaterial',
+        'service', 'serviceId', 'description', 'numbers', 'vehicleCount', 'heightBand', 'numberMaterial',
         'locations', 'quantity', 'width', 'height', 'units', 'process', 'grade', 'source',
-        'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'printLocations',
+        'weeding', 'artwork', 'mask', 'garmentSource', 'garmentType', 'garmentId', 'printLocations',
         'sides', 'finish', 'shape', 'edge', 'holeCount', 'stakeType', 'stakeQty',
         'accessory1', 'accessoryQty1', 'accessory2', 'accessoryQty2', 'accessory3', 'accessoryQty3',
         'installHours', 'materialCost', 'materialShipping', 'materialNote', 'blankCost', 'transferCost',
       ].forEach((key) => {
         if (row && row[key] != null) selection[key] = text(row[key], 500);
       });
-      return selection.service ? selection : null;
+      return selection.serviceId || selection.service ? selection : null;
     }).filter(Boolean),
     lines: src.lines.map((line) => ({
       name: text(line.name, 160),
@@ -170,13 +174,13 @@ function sanitizeQuote(quote) {
     labor: (Array.isArray(src.labor) ? src.labor : []).slice(0, 80).map((row) => ({
       label: text(row.label, 200),
       service: text(row.service, 160),
-      hours: num(row.hours),
+      hours: hours(row.hours),
       amount: num(row.amount),
       flat: !!row.flat || (!(Number(row.hours) > 0) && num(row.amount) > 0),
     })),
-    material_total: num(src.material_total),
-    labor_total: num(src.labor_total),
-    total: num(src.total),
+    material_total: total(src.material_total),
+    labor_total: total(src.labor_total),
+    total: total(src.total),
     labor_rate: num(src.labor_rate),
   };
 }
@@ -762,6 +766,9 @@ function createDemoBackend(storage) {
       const existing = input.id ? byId(data.price_items, input.id) : null;
       if (input.id && !existing) throw new Error('That service is missing.');
       const row = priceRecord(input, existing);
+      const next = data.price_items.filter((item) => item.id !== row.id).concat([row]);
+      const duplicate = duplicateActiveItem(next);
+      if (duplicate) throw new Error(duplicateActiveMessage(duplicate));
       if (existing) Object.assign(existing, row);
       else data.price_items.push(row);
       save(data);
@@ -783,6 +790,8 @@ function createDemoBackend(storage) {
       if (!parsed.items.length) throw new Error('The price list needs at least one service.');
       const data = load();
       const nextItems = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
+      const duplicate = duplicateActiveItem(nextItems);
+      if (duplicate) throw new Error(duplicateActiveMessage(duplicate));
       const nextSettings = { ...(data.pricing_settings || { id: 1, labor_rate: 0, labor_rules: {}, material_margin: null, example: true }) };
       if (parsed.labor_rate != null) nextSettings.labor_rate = parsed.labor_rate;
       if (parsed.labor_rules) nextSettings.labor_rules = normalizeRules(parsed.labor_rules);
@@ -1666,6 +1675,11 @@ async function createLiveBackend() {
     async savePriceItem(input) {
       const existingId = input.id || null;
       const row = priceRecord(input, existingId ? { id: existingId } : null);
+      const { data: currentRows, error: listError } = await supabase.from('price_items').select('id, name, variant, labor_profile, active');
+      if (listError) throw fail(listError);
+      const next = (currentRows || []).filter((item) => item.id !== row.id).concat([row]);
+      const duplicate = duplicateActiveItem(next);
+      if (duplicate) throw new Error(duplicateActiveMessage(duplicate));
       const { data, error } = await supabase.from('price_items').upsert(row).select('*').single();
       if (error) throw fail(error);
       return data;
@@ -1680,6 +1694,8 @@ async function createLiveBackend() {
       const parsed = parsePricePaste(text);
       if (!parsed.items.length) throw new Error('The price list needs at least one service.');
       const rows = parsed.items.map((item, index) => priceRecord({ ...item, sort_order: item.sort_order || index + 1 }));
+      const duplicate = duplicateActiveItem(rows);
+      if (duplicate) throw new Error(duplicateActiveMessage(duplicate));
       const settings = {};
       if (parsed.labor_rate != null) settings.labor_rate = parsed.labor_rate;
       if (parsed.labor_rules) settings.labor_rules = normalizeRules(parsed.labor_rules);

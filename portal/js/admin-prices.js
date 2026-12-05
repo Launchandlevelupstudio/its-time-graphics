@@ -41,14 +41,14 @@ function rulesForm(rules, margin) {
       <label>Floor install, retail flat ($) <input name="floor_install_retail" type="number" min="0" step="0.01" value="${floor.retail == null ? '' : esc(floor.retail)}"></label>
       <label>Floor install, trade flat ($) <input name="floor_install_wholesale" type="number" min="0" step="0.01" value="${floor.wholesale == null ? '' : esc(floor.wholesale)}"></label>
     </div>
-    <p class="help">Design is once per line. Extra weeding is per piece and rounds to the quarter hour. Press is a flat amount per print location when a transfer order cost is entered, not an hour rate. The striping wholesale minimum applies to that line’s production price. Floor install is the suggested flat from the source; leave trade blank for TBD – needs price from owner.</p>
+    <p class="help">Design is once per line. Extra weeding is per piece and rounds to the nearest quarter hour. Press is a flat amount per print location when a transfer cost is entered, not an hour rate. The striping wholesale minimum applies to that line’s production price. Floor install is the suggested flat from the source; leave trade blank for TBD – needs price from owner.</p>
     <p class="help">Number application dollars in the source, not added (the function was cut off): ${esc(listed)}.</p>
     <h3>Installation hours</h3>
     <p class="help">These stay at 0. The source says installation is separate and does not give hour formulas. A number you type here is used. Zero shows as TBD – needs price from owner on the estimate.</p>
     <div class="rule-grid">${installFields}</div>
     <label for="material-margin">Material margin <span class="req-mark">(0.40 means 40%)</span></label>
     <input id="material-margin" name="material_margin" type="number" min="0" max="0.99" step="0.01" value="${esc(margin)}">
-    <p class="help">Special-order material, blank garments, and transfer orders use cost ÷ (1 − margin). 0.40 is cost ÷ 0.60. Customers do not see this field. They do see the price it produces.</p>
+    <p class="help">Special-order material, an entered blank garment, and an entered transfer cost use cost ÷ (1 − margin). 0.40 is cost ÷ 0.60. The source uses that same margin for an entered blank garment on retail and wholesale. Customers do not see this field. They do see the price it produces.</p>
   </details>`;
 }
 

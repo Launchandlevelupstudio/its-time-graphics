@@ -7,8 +7,8 @@ import {
 } from './ui.js';
 import {
   ARTWORK, EDGES, FINISHES, GARMENTS, MATERIAL_SOURCE, NUMBER_HEIGHTS, NUMBER_MATERIALS,
-  SHAPES, SIDES, STRIPE_ARTWORK, STRIPE_GRADE, STRIPE_PROCESS, WEEDING,
-  addonNames, buildLine, catalogFrom, estimateHtml, money, publicEstimate, selectionFrom,
+  SHAPES, STRIPE_ARTWORK, STRIPE_GRADE, STRIPE_PROCESS, WEEDING,
+  addonChoices, buildLine, catalogFrom, estimateHtml, hasPricedTransfer, money, publicEstimate, selectionFrom,
 } from './quote-calc.js';
 
 const KEY = 'itg-portal-quote-v1';
@@ -29,6 +29,7 @@ function blankDraft() {
   return {
     group: '',
     service: '',
+    serviceId: '',
     description: '',
     numbers: '',
     vehicleCount: '1',
@@ -43,6 +44,7 @@ function blankDraft() {
     mask: 'yes',
     garmentSource: 'itg',
     garmentType: 'Standard T-shirt',
+    garmentId: '',
     printLocations: 1,
     width: '',
     height: '',
@@ -165,7 +167,7 @@ function page(title, body, wide) {
 function currentProfile() {
   const groups = catalogFrom(book ? book.items : []);
   for (const group of groups) {
-    const hit = group.services.find((row) => row.name === state.draft.service);
+    const hit = group.services.find((row) => row.id === state.draft.serviceId);
     if (hit) return hit;
   }
   return null;
@@ -175,6 +177,10 @@ function choices(field, options, current) {
   return `<div class="choices">${options.map((option) => {
     const value = Array.isArray(option) ? option[0] : option;
     const label = Array.isArray(option) ? option[1] : option;
+    const disabled = Array.isArray(option) && option[2] === true;
+    if (disabled) {
+      return `<button type="button" class="choice" disabled aria-disabled="true">${esc(label)}</button>`;
+    }
     const pressed = String(current) === String(value);
     return `<button type="button" class="choice" data-action="pick" data-field="${esc(field)}" data-value="${esc(value)}" aria-pressed="${pressed ? 'true' : 'false'}">${esc(label)}</button>`;
   }).join('')}</div>`;
@@ -185,15 +191,22 @@ function field(id, label, control, help) {
 }
 
 function textInput(id, value, extra) {
-  return `<input id="${esc(id)}" name="${esc(id)}" value="${esc(value ?? '')}" ${extra || ''}>`;
+  const attrs = extra || '';
+  const type = /\btype=/.test(attrs) ? '' : 'type="text"';
+  return `<input id="${esc(id)}" name="${esc(id)}" value="${esc(value ?? '')}" ${type} ${attrs}>`;
+}
+
+function numberInput(id, value, extra) {
+  return textInput(id, value, `type="number" ${extra || ''}`);
 }
 
 function selectInput(id, options, current) {
   const opts = options.map((option) => {
     const value = Array.isArray(option) ? option[0] : option;
     const label = Array.isArray(option) ? option[1] : option;
-    const selected = String(current) === String(value) ? ' selected' : '';
-    return `<option value="${esc(value)}"${selected}>${esc(label)}</option>`;
+    const disabled = Array.isArray(option) && option[2] === true;
+    const selected = !disabled && String(current) === String(value) ? ' selected' : '';
+    return `<option value="${esc(value)}"${selected}${disabled ? ' disabled' : ''}>${esc(label)}</option>`;
   }).join('');
   return `<select id="${esc(id)}" name="${esc(id)}">${opts}</select>`;
 }
@@ -335,7 +348,7 @@ function stepService() {
   }
   const groupButtons = choices('group', groups.map((group) => [group.name, group.name]), state.draft.group);
   const selected = groups.find((group) => group.name === state.draft.group);
-  const services = selected ? `<fieldset><legend>Service</legend>${choices('service', selected.services.map((row) => [row.name, row.name]), state.draft.service)}</fieldset>` : '';
+  const services = selected ? `<fieldset><legend>Service</legend>${choices('serviceId', selected.services.map((row) => [row.id, row.ask ? `${row.name} — Ask for a price` : row.name, !!row.ask]), state.draft.serviceId)}</fieldset>` : '';
   return `
     <h1>What are we making?</h1>
     <p>Pick a group, then the service. You’ll add the details next. This is an estimate, and It’s Time Graphics reviews it before it becomes a price.</p>
@@ -344,8 +357,10 @@ function stepService() {
 }
 
 function stepForm(step, service) {
-  if (!service) {
+  if (!service || service.ask) {
     state.step = 1;
+    state.draft.serviceId = '';
+    state.draft.service = '';
     return stepService();
   }
   const draft = state.draft;
@@ -371,6 +386,35 @@ function stepForm(step, service) {
     </form>`;
 }
 
+function defaultGarmentId() {
+  const row = (book.items || []).find((item) => item && item.active !== false && item.labor_profile === 'garment' && item.name === 'Standard T-shirt');
+  return row ? row.id : '';
+}
+
+function garmentOptions() {
+  return GARMENTS.map((name) => {
+    const rows = (book.items || []).filter((item) => item && item.active !== false && item.labor_profile === 'garment' && item.name === name);
+    if (rows.length !== 1) return [name, `${name} — Ask for a price`, true];
+    return [rows[0].id, name];
+  });
+}
+
+function transferCostReady(draft) {
+  const n = Number(draft.transferCost);
+  return Number.isFinite(n) && n >= 0 && n <= 1000000 && String(draft.transferCost || '').trim() !== '';
+}
+
+function garmentSourceChoices(draft) {
+  const ready = hasPricedTransfer(book.items) || transferCostReady(draft);
+  if (!ready && draft.garmentSource === 'customer') draft.garmentSource = 'itg';
+  return `${choices('garmentSource', [
+    ['itg', 'It’s Time Graphics supplies the garments'],
+    ['customer', ready ? 'Customer supplies the garments' : 'Customer supplies the garments — price coming soon / ask us', !ready],
+  ], draft.garmentSource)}
+  ${ready ? '' : '<p class="help">Price coming soon / ask us. Customer-supplied garments stay off until a transfer price is on the list, or you enter the cost of one print location below.</p>'}
+  ${ready ? '' : field('transferCost', 'Transfer cost for one print location, including shipping ($)', numberInput('transferCost', draft.transferCost, 'inputmode="decimal" min="0" max="1000000" step="0.01"'), 'Enter this to unlock customer-supplied garments. It is priced per print location, then multiplied by locations and garments, the same way press is counted.')}`;
+}
+
 function detailsFields(profile, draft) {
   const description = field('description', 'Description / placement', `<textarea id="description" name="description" required>${esc(draft.description)}</textarea>`, 'Where it goes, and anything we should know.');
   if (profile === 'numbers') {
@@ -387,16 +431,17 @@ function detailsFields(profile, draft) {
       <fieldset><legend>Material source</legend>${choices('source', MATERIAL_SOURCE, draft.source)}</fieldset>
       <p class="help">In-stock uses the published square-foot price. Special-order replaces that allowance with the landed purchase cost at the material margin. Customer-supplied material has no price in the source, so that choice cannot be estimated yet.</p>
       <fieldset><legend>Stripe shape / weeding</legend>${choices('weeding', WEEDING, draft.weeding)}</fieldset>
-      <p class="help">Ordinary weeding is included in the materials price. Moderate and detailed weeding add extra time in Estimated labor, once per piece, rounded to the quarter hour.</p>
+      <p class="help">Ordinary weeding is included in the materials price. Moderate and detailed weeding add extra time in Estimated labor, once per piece, rounded to the nearest quarter hour.</p>
       <fieldset><legend>Artwork / design</legend>${choices('artwork', STRIPE_ARTWORK, draft.artwork)}</fieldset>
       <p class="help">Design is estimated once for this line, not once per strip.</p>
       <fieldset><legend>Masking</legend>${choices('mask', [['yes', 'Application tape / mask included'], ['no', 'No application mask requested']], draft.mask)}</fieldset>`;
   }
   if (profile === 'apparel') {
+    if (!draft.garmentId) draft.garmentId = defaultGarmentId();
     return `${description}
-      <fieldset><legend>Who supplies the garments?</legend>${choices('garmentSource', [['itg', 'It’s Time Graphics supplies the garments'], ['customer', 'Customer supplies the garments']], draft.garmentSource)}</fieldset>
-      <p class="help">Garments are on the line only when we supply them. Retail starting prices are T-shirt $12, apron $15, and hoodie $35. Wholesale list prices were not in the source, so enter the blank cost for a trade account. If the front and back are different sizes, add each size as its own line and include the garment on only one of them.</p>
-      ${field('garmentType', 'Garment type', selectInput('garmentType', GARMENTS, draft.garmentType))}
+      <fieldset><legend>Who supplies the garments?</legend>${garmentSourceChoices(draft)}</fieldset>
+      <p class="help">Garments are on the line only when we supply them. Retail starting prices are T-shirt $12, apron $15, and hoodie $35. An entered blank cost is cost ÷ 0.60 for retail and wholesale, which is what the source states. If the front and back are different sizes, add each size as its own line and include the garment on only one of them.</p>
+      ${field('garmentId', 'Garment type', selectInput('garmentId', garmentOptions(), draft.garmentId || defaultGarmentId()))}
       <fieldset><legend>Print locations per garment</legend>${choices('printLocations', [['1', '1 — front, back, sleeve, or similar'], ['2', '2 — for example front and back'], ['3', '3 locations'], ['4', '4 locations']], draft.printLocations)}</fieldset>
       <fieldset><legend>Artwork / design</legend>${choices('artwork', ARTWORK, draft.artwork)}</fieldset>`;
   }
@@ -407,17 +452,18 @@ function detailsFields(profile, draft) {
   }
   if (profile === 'install') {
     return `${description}
-      ${field('installHours', 'Hours to estimate', textInput('installHours', draft.installHours, 'inputmode="decimal" min="0.25" step="0.25" required'), 'It’s Time Graphics will review the time before this becomes a price.')}`;
+      ${field('installHours', 'Hours to estimate', numberInput('installHours', draft.installHours, 'inputmode="decimal" min="0.25" max="1000" step="0.25" required'), 'It’s Time Graphics will review the time before this becomes a price.')}`;
   }
   if (profile === 'sign') {
-    const finishes = [['', 'Standard included finish']].concat(addonNames(book.items, 'finish').map((name) => [name, FINISHES.find((row) => row[0] === name)?.[1] || name]));
-    const shapes = [['', 'Rectangle / square']].concat(addonNames(book.items, 'shape').map((name) => [name, SHAPES.find((row) => row[0] === name)?.[1] || name]));
-    const edges = [['', 'Hemmed edges']].concat(addonNames(book.items, 'edge').map((name) => [name, EDGES.find((row) => row[0] === name)?.[1] || name]));
-    const stakes = [['', 'No stakes']].concat(addonNames(book.items, 'stake').map((name) => [name, name]));
-    const hardware = [['', 'None']].concat(addonNames(book.items, 'hardware').map((name) => [name, name]));
+    const addonOptions = (kind, blank, labels) => [[ '', blank ]].concat(addonChoices(book.items, kind).map((row) => [row.id, (labels.find((item) => item[0] === row.name) || [, row.name])[1]]));
+    const finishes = addonOptions('finish', 'Standard included finish', FINISHES);
+    const shapes = addonOptions('shape', 'Rectangle / square', SHAPES);
+    const edges = addonOptions('edge', 'Hemmed edges', EDGES);
+    const stakes = addonOptions('stake', 'No stakes', []);
+    const hardware = addonOptions('hardware', 'None', []);
     return `${description}
-      <fieldset><legend>Printed sides</legend>${choices('sides', SIDES, draft.sides)}</fieldset>
-      <p class="help">Single-sided uses the list price. Double-sided was not priced in the source, so that choice cannot be estimated yet. Pole pockets replace hems when you pick that edge. Poles are separate. Finishes, stakes, and hardware stay off this form until they have a price.</p>
+      <fieldset><legend>Printed sides</legend>${choices('sides', [['single', 'Single-sided'], ['same', 'Double-sided — same artwork — price coming soon / ask us', true], ['different', 'Double-sided — different artwork — price coming soon / ask us', true]], 'single')}</fieldset>
+      <p class="help">Double-sided stays off until a multiplier is on the price list. A pole pocket replaces hems and grommets, so those are not charged as well. Poles are separate. Finishes, stakes, and hardware stay off this form until they have a price.</p>
       ${field('finish', 'Surface finish', selectInput('finish', finishes, draft.finish))}
       ${field('shape', 'Shape', selectInput('shape', shapes, draft.shape))}
       ${field('edge', 'Edge finishing', selectInput('edge', edges, draft.edge))}
@@ -439,7 +485,7 @@ function detailsFields(profile, draft) {
 function sizeFields(profile, draft) {
   if (profile === 'numbers') {
     return `
-      ${field('vehicleCount', 'Vehicle count', textInput('vehicleCount', draft.vehicleCount, 'inputmode="numeric" min="1" step="1" required'), 'Used when you entered one number. If you entered several numbers, we count one vehicle per number.')}
+      ${field('vehicleCount', 'Vehicle count', numberInput('vehicleCount', draft.vehicleCount, 'inputmode="numeric" min="1" max="10000" step="1" required'), 'Used when you entered one number. If you entered several numbers, we count one vehicle per number.')}
       <fieldset><legend>Number placement</legend>${choices('locations', [['1', 'One location per vehicle'], ['2', 'Both sides — 2 locations per vehicle'], ['3', '3 locations per vehicle'], ['4', '4 locations per vehicle']], draft.locations)}</fieldset>`;
   }
   if (profile === 'design') {
@@ -452,8 +498,8 @@ function sizeFields(profile, draft) {
     <fieldset><legend>Size of one piece</legend>
       <div class="choices">${choices('units', [['in', 'Inches'], ['ft', 'Feet']], draft.units)}</div>
       <div class="pair">
-        ${field('width', 'Width', textInput('width', draft.width, 'inputmode="decimal" min="0" step="any" required'))}
-        ${field('height', 'Height', textInput('height', draft.height, 'inputmode="decimal" min="0" step="any" required'))}
+        ${field('width', 'Width', numberInput('width', draft.width, 'inputmode="decimal" min="0.01" max="2400" step="any" required'))}
+        ${field('height', 'Height', numberInput('height', draft.height, 'inputmode="decimal" min="0.01" max="2400" step="any" required'))}
       </div>
       <p class="help">${profile === 'striping' ? 'Bounding width and height of one strip. No standard size is assumed.' : profile === 'apparel' ? 'Size of the applied design. The longer side picks the transfer price.' : 'Finished size you want.'}</p>
     </fieldset>`;
@@ -467,33 +513,35 @@ function sizeFields(profile, draft) {
   if (profile === 'striping' && draft.source === 'special') {
     costs = `<fieldset><legend>Special-order material</legend>
       <p class="help">Enter your cost, not a selling price. Include supplier minimums. Do not include shipping twice. The landed cost replaces the in-stock allowance at a 40% margin (cost ÷ 0.60).</p>
-      ${field('materialCost', 'Required material purchase cost ($)', textInput('materialCost', draft.materialCost, 'inputmode="decimal" min="0" step="0.01" required'))}
-      ${field('materialShipping', 'Material shipping ($)', textInput('materialShipping', draft.materialShipping, 'inputmode="decimal" min="0" step="0.01"'), 'Leave blank if shipping is already in the purchase cost.')}
+      ${field('materialCost', 'Required material purchase cost ($)', numberInput('materialCost', draft.materialCost, 'inputmode="decimal" min="0" max="1000000" step="0.01" required'))}
+      ${field('materialShipping', 'Material shipping ($)', numberInput('materialShipping', draft.materialShipping, 'inputmode="decimal" min="0" max="1000000" step="0.01"'), 'Leave blank if shipping is already in the purchase cost.')}
       ${field('materialNote', 'Material / color / order notes', `<textarea id="materialNote" name="materialNote">${esc(draft.materialNote)}</textarea>`)}
     </fieldset>`;
   }
   if (profile === 'apparel') {
     costs = `<fieldset><legend>Actual costs, if you have them</legend>
-      <p class="help">Optional. A blank garment cost replaces the starting price: cost ÷ 0.60. A transfer order cost, including shipping, is cost ÷ 0.60, plus $6 retail or $5 trade press application per print location. Without a transfer cost, this line cannot be priced — those size prices were cut off.</p>
-      ${draft.garmentSource === 'customer' ? '' : field('blankCost', 'Actual blank garment cost each ($)', textInput('blankCost', draft.blankCost, 'inputmode="decimal" min="0" step="0.01"'))}
-      ${field('transferCost', 'Actual transfer order cost, including shipping ($)', textInput('transferCost', draft.transferCost, 'inputmode="decimal" min="0" step="0.01"'))}
+      <p class="help">Optional. A blank garment cost replaces the starting price: cost ÷ 0.60 for retail and wholesale. The transfer figure is the cost of one print location, including its shipping. It is marked up the same way, then multiplied by print locations and garments. Press is $6 retail or $5 trade for each of those locations.</p>
+      ${draft.garmentSource === 'customer' ? '' : field('blankCost', 'Actual blank garment cost each ($)', numberInput('blankCost', draft.blankCost, 'inputmode="decimal" min="0" max="1000000" step="0.01"'))}
+      ${field('transferCost', 'Transfer cost for one print location, including shipping ($)', numberInput('transferCost', draft.transferCost, 'inputmode="decimal" min="0" max="1000000" step="0.01"'))}
     </fieldset>`;
   }
   let extra = '';
   if (profile === 'sign') {
-    extra = field('holeCount', 'Grommets or holes, total for this line', textInput('holeCount', draft.holeCount, 'inputmode="numeric" min="0" step="1"'), 'Enter the total, or 0 if you don’t need any.');
+    extra = field('holeCount', 'Grommets or holes, total for this line', numberInput('holeCount', draft.holeCount, 'inputmode="numeric" min="0" max="10000" step="1"'), 'Enter the total, or 0 if you don’t need any. Pole pockets replace grommets, so a pole-pocket edge does not add them.');
     if (draft.stakeType) {
-      extra += field('stakeQty', `How many ${esc(draft.stakeType)}s?`, textInput('stakeQty', draft.stakeQty, 'inputmode="numeric" min="1" step="1" required'), 'Total for this line, not per sign.');
+      const stake = (book.items || []).find((item) => item.id === draft.stakeType);
+      extra += field('stakeQty', `How many ${esc(stake ? stake.name : 'stakes')}?`, numberInput('stakeQty', draft.stakeQty, 'inputmode="numeric" min="1" max="10000" step="1" required'), 'Total for this line, not per sign.');
     }
     ['1', '2', '3'].forEach((n) => {
       if (draft[`accessory${n}`]) {
-        extra += field(`accessoryQty${n}`, `How many ${esc(draft[`accessory${n}`])}?`, textInput(`accessoryQty${n}`, draft[`accessoryQty${n}`], 'inputmode="numeric" min="1" step="1" required'));
+        const accessory = (book.items || []).find((item) => item.id === draft[`accessory${n}`]);
+        extra += field(`accessoryQty${n}`, `How many ${esc(accessory ? accessory.name : 'accessories')}?`, numberInput(`accessoryQty${n}`, draft[`accessoryQty${n}`], 'inputmode="numeric" min="1" max="10000" step="1" required'));
       }
     });
   }
   const itemSized = profile === 'item' || profile === 'vehicle' || profile === 'flat';
   return `${size}
-    ${field('quantity', qtyLabel, textInput('quantity', draft.quantity, 'inputmode="numeric" min="1" step="1" required'), qtyHelp)}
+    ${field('quantity', qtyLabel, numberInput('quantity', draft.quantity, 'inputmode="numeric" min="1" max="10000" step="1" required'), qtyHelp)}
     ${itemSized ? '' : ''}
     ${extra}
     ${costs}`;
@@ -584,6 +632,10 @@ function onChange(event) {
   if (form && form.id === 'quote-form') {
     readForm(form);
     saveState();
+    if (event.target && event.target.name === 'transferCost') {
+      focusNext = false;
+      render();
+    }
   }
 }
 
@@ -670,15 +722,30 @@ async function onClick(event) {
     let value = button.dataset.value;
     if (fieldName === 'locations' || fieldName === 'printLocations') value = Number(value);
     state.draft[fieldName] = value;
-    if (fieldName === 'group') state.draft.service = '';
-    if (fieldName === 'service') {
-      state.step = 2;
+    if (fieldName === 'group') {
+      state.draft.service = '';
+      state.draft.serviceId = '';
+    }
+    if (fieldName === 'serviceId') {
       const picked = currentProfile();
-      if (picked && picked.profile === 'design') state.draft.artwork = 'basic';
+      if (!picked || picked.ask) {
+        state.draft.serviceId = '';
+        state.draft.service = '';
+      } else {
+        state.draft.service = picked.name;
+        state.step = 2;
+        if (picked.profile === 'design') state.draft.artwork = 'basic';
+        if (picked.profile === 'apparel' && !state.draft.garmentId) state.draft.garmentId = defaultGarmentId();
+        state.draft.sides = 'single';
+      }
+    }
+    if (fieldName === 'garmentId') {
+      const row = (book.items || []).find((item) => item.id === value);
+      if (row) state.draft.garmentType = row.name;
     }
     if (fieldName === 'stakeType' && value) state.draft.stakeQty = state.draft.stakeQty && Number(state.draft.stakeQty) > 0 ? state.draft.stakeQty : '1';
     saveState();
-    focusNext = fieldName === 'service';
+    focusNext = fieldName === 'serviceId';
     await render();
     return;
   }

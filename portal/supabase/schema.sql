@@ -592,11 +592,9 @@ do $$ begin
 exception when duplicate_column then null;
 end $$;
 
-do $$ begin
-  alter table public.organizations
-    add constraint organizations_price_tier_chk check (price_tier in ('retail', 'wholesale'));
-exception when duplicate_object then null;
-end $$;
+alter table public.organizations drop constraint if exists organizations_price_tier_chk;
+alter table public.organizations
+  add constraint organizations_price_tier_chk check (price_tier in ('retail', 'wholesale'));
 
 alter table public.requests add column if not exists quote jsonb;
 
@@ -861,6 +859,16 @@ begin
     raise exception 'Check each service for a name, unit, and prices';
   end if;
 
+  if exists (
+    select 1
+    from pg_temp.new_price_items
+    where coalesce(active, true)
+    group by labor_profile, name, variant
+    having count(*) > 1
+  ) then
+    raise exception 'Two active prices use the same name for the same kind';
+  end if;
+
   delete from public.price_items;
   insert into public.price_items (
     group_name, name, variant, unit, retail_price, wholesale_price,
@@ -927,9 +935,9 @@ grant execute on function public.replace_price_list(jsonb, jsonb) to authenticat
 -- Profiles are not seeded: a person appears after they accept an invitation.
 -- ---------------------------------------------------------------------------
 
-insert into public.organizations (id, name, slug, notes, created_at) values
-  ('11111111-1111-4111-8111-000000000001', 'Berwyn Heights Police Department', 'berwyn-heights-police-department', 'Example organization. Not a live account.', '2026-10-01T15:00:00Z'),
-  ('11111111-1111-4111-8111-000000000002', 'WSSC Water', 'wssc-water', 'Example organization. Not a live account.', '2026-10-01T15:00:00Z')
+insert into public.organizations (id, name, slug, notes, price_tier, created_at) values
+  ('11111111-1111-4111-8111-000000000001', 'Berwyn Heights Police Department', 'berwyn-heights-police-department', 'Example organization. Not a live account.', 'retail', '2026-10-01T15:00:00Z'),
+  ('11111111-1111-4111-8111-000000000002', 'WSSC Water', 'wssc-water', 'Example organization. Not a live account.', 'wholesale', '2026-10-01T15:00:00Z')
 on conflict (id) do nothing;
 
 insert into public.product_areas (id, organization_id, name, type, config, sort_order, active, created_at) values
@@ -938,11 +946,6 @@ insert into public.product_areas (id, organization_id, name, type, config, sort_
   ('22222222-2222-4222-8222-000000000003', '11111111-1111-4111-8111-000000000001', 'Estimates', 'other', '{"blurb":"Estimates sent from Get an estimate.","work_types":[]}'::jsonb, 2, true, '2026-10-01T15:00:00Z'),
   ('22222222-2222-4222-8222-000000000004', '11111111-1111-4111-8111-000000000002', 'Estimates', 'other', '{"blurb":"Estimates sent from Get an estimate.","work_types":[]}'::jsonb, 2, true, '2026-10-01T15:00:00Z')
 on conflict (id) do nothing;
-
-update public.organizations
-  set price_tier = 'wholesale'
-  where id = '11111111-1111-4111-8111-000000000002'
-    and notes = 'Example organization. Not a live account.';
 
 insert into public.templates (id, product_area_id, name, front_image, back_image, fields, quantity_options, sort_order, active, created_at) values
   ('33333333-3333-4333-8333-000000000001', '22222222-2222-4222-8222-000000000001', 'Version A', 'img/card-a-front.svg', 'img/card-a-back.svg',

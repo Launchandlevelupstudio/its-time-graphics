@@ -97,6 +97,7 @@
 .portal-body label.choice:has(input:checked), .portal-body button.choice[aria-pressed="true"] {
   border-color: var(--ink); box-shadow: inset 0 0 0 2px #F5C518;
 }
+.portal-body button.choice:disabled { opacity: .55; cursor: not-allowed; }
 .choices { display: grid; gap: 10px; }
 .choice img { width: 96px; height: auto; flex: none; background: #F7F6F2; }
 .choice .req-sub { font-weight: 400; }
